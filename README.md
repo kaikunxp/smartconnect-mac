@@ -129,8 +129,8 @@ Key: ✅ verified on real hardware (Apple Silicon Mac + Motorola Razr Fold 2026)
 
 ### Build & Assemble `SmartConnect.app`
 ```bash
-git clone https://github.com/kaikunxp/SmartConnect-macOS.git
-cd SmartConnect-macOS
+git clone https://github.com/kaikunxp/smartconnect-mac.git
+cd smartconnect-mac
 ./build-app.sh
 ```
 
