@@ -83,9 +83,11 @@ final class DaemonClient: ObservableObject {
     let bluetooth = BluetoothManager()
     let runtimeDir: URL
     let socketPath: String
+    let mirrorHostSocketPath: String
     let mountPointURL: URL
 
     private var daemonProcess: Process?
+    private var mirrorHostProcess: Process?
     private var mountProcess: Process?
     private var shareProcess: Process?
     private var crossControlProcess: Process?
@@ -110,6 +112,7 @@ final class DaemonClient: ObservableObject {
         try? fm.createDirectory(at: runDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         self.runtimeDir = runDir
         self.socketPath = runDir.appendingPathComponent("smartconnectd.sock").path
+        self.mirrorHostSocketPath = runDir.appendingPathComponent("smartconnect-mirror.sock").path
         self.mountPointURL = fm.homeDirectoryForCurrentUser.appendingPathComponent("Phone")
         self.launchAtLogin = SMAppService.mainApp.status == .enabled || fm.fileExists(atPath: fm.homeDirectoryForCurrentUser.appendingPathComponent("Library/LaunchAgents/dev.smartconnect.mac.plist").path)
         let savedWP = appSupport.appendingPathComponent("last-wallpaper.img").path
@@ -257,6 +260,11 @@ final class DaemonClient: ObservableObject {
             p.terminate()
             p.waitUntilExit()
         }
+        if let p = mirrorHostProcess, p.isRunning {
+            p.terminate()
+            p.waitUntilExit()
+        }
+        try? FileManager.default.removeItem(atPath: mirrorHostSocketPath)
         if let p = daemonProcess, p.isRunning {
             p.terminate()
         }
@@ -586,23 +594,98 @@ final class DaemonClient: ObservableObject {
         return env
     }
 
-    // MARK: - Mirror, App Streaming & Cross Control
+    // MARK: - Mirror, Multi-Session App Streaming & Cross Control
 
-    func startMirror(desktop: Bool = false) {
+    /// Ensures a single healthy on-demand `smartconnect-mirror --host --auto-exit` process is running
+    /// before launching any stream, cleaning up stale sockets/dead processes automatically.
+    private func ensureMirrorHostReady() async -> Bool {
+        guard status.connected else {
+            lastActionMessage = "Connect your phone before launching a stream"
+            return false
+        }
+        // 1. Check if an existing stream host is already healthy and answering its control socket.
+        if let resp = await sendMirrorHostJSON(["cmd": "sessions"]),
+           (resp["ok"] as? Bool) == true {
+            return true
+        }
+        // 2. Clean up any stale socket or dead/unresponsive host process from a previous crash.
+        if let p = mirrorHostProcess {
+            if p.isRunning {
+                p.terminate()
+            }
+            mirrorHostProcess = nil
+        }
+        if FileManager.default.fileExists(atPath: mirrorHostSocketPath) {
+            try? FileManager.default.removeItem(atPath: mirrorHostSocketPath)
+        }
+        // 3. Spawn a fresh on-demand multi-session host that auto-exits when its last window closes.
         guard let bin = helperURL(named: "smartconnect-mirror") else {
             lastActionMessage = "smartconnect-mirror binary not found"
-            return
+            return false
         }
         let proc = Process()
         proc.executableURL = bin
-        proc.arguments = desktop ? ["--desktop"] : []
+        proc.arguments = ["--host", "--auto-exit", "--resize"]
         proc.environment = bundledEnvironment()
-        attachProcessLogs(proc, prefix: desktop ? "desktop" : "mirror")
+        attachProcessLogs(proc, prefix: "mirror-host")
+        proc.terminationHandler = { [weak self] _ in
+            Task { @MainActor in
+                self?.mirrorHostProcess = nil
+            }
+        }
         do {
             try proc.run()
-            lastActionMessage = desktop ? "Launching Ready For Desktop…" : "Launching phone screen mirror…"
+            self.mirrorHostProcess = proc
         } catch {
-            lastActionMessage = "Failed to start mirror: \(error.localizedDescription)"
+            lastActionMessage = "Failed to start stream host: \(error.localizedDescription)"
+            return false
+        }
+        // 4. Wait up to 3 seconds for the control socket to accept health-check requests.
+        for _ in 0..<30 {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            if !proc.isRunning {
+                lastActionMessage = "Stream host exited unexpectedly during startup"
+                return false
+            }
+            if let resp = await sendMirrorHostJSON(["cmd": "sessions"]),
+               (resp["ok"] as? Bool) == true {
+                return true
+            }
+        }
+        lastActionMessage = "Timed out waiting for stream host to become ready"
+        return false
+    }
+
+    private func sendMirrorHostJSON(_ dict: [String: Any]) async -> [String: Any]? {
+        guard let raw = try? JSONSerialization.data(withJSONObject: dict),
+              let str = String(data: raw, encoding: .utf8) else { return nil }
+        let sockPath = self.mirrorHostSocketPath
+        return await Task.detached(priority: .userInitiated) {
+            guard let fd = openUnixSocket(path: sockPath) else { return nil }
+            defer { Darwin.close(fd) }
+            guard writeLine(fd: fd, line: "\(str)\n"),
+                  let reply = readSingleLine(fd: fd),
+                  let data = reply.data(using: .utf8),
+                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+                return nil
+            }
+            return json
+        }.value
+    }
+
+    func startMirror(desktop: Bool = false) {
+        Task {
+            guard await ensureMirrorHostReady() else { return }
+            let cmd = desktop ? "desktop" : "mirror"
+            if let resp = await sendMirrorHostJSON(["cmd": cmd]) {
+                let ok = (resp["ok"] as? Bool) ?? false
+                let msg = resp["message"] as? String
+                lastActionMessage = ok
+                    ? (msg == "requested" ? (desktop ? "Launching Ready For Desktop…" : "Launching phone screen mirror…") : (msg ?? "Stream ready"))
+                    : (msg ?? "Could not start stream")
+            } else {
+                lastActionMessage = "Failed to communicate with stream host"
+            }
         }
     }
 
@@ -639,24 +722,21 @@ final class DaemonClient: ObservableObject {
     }
 
     func launchPhoneApp(_ app: PhoneApp) {
-        guard let bin = helperURL(named: "smartconnect-mirror") else {
-            lastActionMessage = "smartconnect-mirror binary not found"
-            return
-        }
-        let proc = Process()
-        proc.executableURL = bin
-        var args = ["--app", app.pkg]
-        if !app.cmp.isEmpty {
-            args.append(app.cmp)
-        }
-        proc.arguments = args
-        proc.environment = bundledEnvironment()
-        attachProcessLogs(proc, prefix: "app")
-        do {
-            try proc.run()
-            lastActionMessage = "Streaming \(app.name)…"
-        } catch {
-            lastActionMessage = "Failed to stream \(app.name): \(error.localizedDescription)"
+        Task {
+            guard await ensureMirrorHostReady() else { return }
+            var req: [String: Any] = ["cmd": "app", "pkg": app.pkg]
+            if !app.cmp.isEmpty {
+                req["cmp"] = app.cmp
+            }
+            if let resp = await sendMirrorHostJSON(req) {
+                let ok = (resp["ok"] as? Bool) ?? false
+                let msg = resp["message"] as? String
+                lastActionMessage = ok
+                    ? (msg == "requested" ? "Streaming \(app.name)…" : "\(app.name): \(msg ?? "focused")")
+                    : "Failed to stream \(app.name): \(msg ?? "unknown error")"
+            } else {
+                lastActionMessage = "Failed to reach stream host for \(app.name)"
+            }
         }
     }
 

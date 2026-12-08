@@ -735,6 +735,8 @@ unsafe extern "C" {
     fn macos_set_app_icon(path: *const std::ffi::c_char);
     fn macos_claim_window(title: *const std::ffi::c_char, claimed_ids: *const u32, claimed_count: usize) -> u32;
     fn macos_set_window_title(win_id: u32, title: *const std::ffi::c_char);
+    fn macos_raise_window(win_id: u32);
+    fn macos_close_window(win_id: u32);
     fn macos_enter_fullscreen(win_id: u32);
     fn macos_fit_retina_window(win_id: u32, vid_w: u32, vid_h: u32, divisor: f64);
     fn macos_window_metrics(win_id: u32, out_w: *mut u32, out_h: *mut u32, out_scale: *mut f64) -> std::ffi::c_int;
@@ -784,6 +786,13 @@ impl X11 {
         if let Ok(ctitle) = std::ffi::CString::new(title) {
             unsafe { macos_set_window_title(win, ctitle.as_ptr()) };
         }
+    }
+    fn release_window(&self, win: u32) {
+        self.claimed.lock().unwrap().retain(|&id| id != win);
+        unsafe { macos_close_window(win) };
+    }
+    fn raise_win(&self, win: u32) {
+        unsafe { macos_raise_window(win) };
     }
     fn window_size(&self, win: u32) -> Option<(u32, u32)> {
         let mut w = 0u32;
@@ -997,13 +1006,13 @@ impl Host {
     }
 
     /// Sends the next queued cmd 1. The phone keeps a single pending start per PC, so wait for the
-    /// cmd 3 offer (or a cmd 8 state 0 / cmd 12 merge, or 20 s) before the next one.
+    /// cmd 3 offer (or a cmd 8 state 0 / cmd 12 merge, or 10 s) before the next one.
     fn pump(&mut self) {
-        if self.inflight.as_ref().is_some_and(|(_, t)| t.elapsed() < Duration::from_secs(20)) {
+        if self.inflight.as_ref().is_some_and(|(_, t)| t.elapsed() < Duration::from_secs(10)) {
             return;
         }
         if let Some((r, _)) = self.inflight.take() {
-            eprintln!("start of {} timed out", r.pkg);
+            eprintln!("start of {} timed out after 10 s; clearing inflight slot", r.pkg);
         }
         let Some(r) = self.queue.pop_front() else { return };
         println!("requesting stream: pkg {} cmp {} source {}", r.pkg, r.cmp, r.source);
@@ -1050,6 +1059,12 @@ impl Host {
 
     fn close_session(&mut self, sid: i64, why: &str, tell_phone: bool) {
         if let Some(s) = self.sessions.remove(&sid) {
+            #[cfg(target_os = "macos")]
+            if let Some((win_id, _)) = s.xwin.lock().unwrap().take() {
+                if let Some(x) = &self.x11 {
+                    x.release_window(win_id);
+                }
+            }
             s.close(why, tell_phone);
         }
         #[cfg(target_os = "macos")]
@@ -1061,6 +1076,33 @@ impl Host {
                 unsafe { macos_set_dock_visible(0) };
             }
         }
+    }
+
+    /// Reaps any dead/stalled sessions and stale inflight requests before starting a new stream.
+    fn sanitize_state(&mut self) -> Result<(), String> {
+        let now = Instant::now();
+        let dead: Vec<(i64, String)> =
+            self.sessions.values().filter_map(|s| s.poll_dead().map(|w| (s.sid, w))).collect();
+        for (sid, why) in dead {
+            self.close_session(sid, &why, true);
+        }
+        let done: Vec<(i64, &str)> =
+            self.sessions.values().filter_map(|s| s.headless_due(now).map(|w| (s.sid, w))).collect();
+        for (sid, why) in done {
+            self.close_session(sid, why, true);
+        }
+        if self.inflight.as_ref().is_some_and(|(_, t)| t.elapsed() >= Duration::from_secs(10)) {
+            if let Some((r, _)) = self.inflight.take() {
+                eprintln!("sanitize_state: cleared stale inflight request for {}", r.pkg);
+            }
+        }
+        let connected = daemon_status()
+            .and_then(|s| s.get("connected").and_then(Value::as_bool))
+            .unwrap_or(false);
+        if !connected {
+            return Err("phone is not connected".to_owned());
+        }
+        Ok(())
     }
 
     fn close_all(&mut self, why: &str, tell_phone: bool) {
@@ -1345,8 +1387,18 @@ impl Host {
                 let Some(pkg) = v.get("pkg").and_then(Value::as_str) else {
                     return json!({ "ok": false, "message": "app needs pkg" });
                 };
+                if let Err(msg) = self.sanitize_state() {
+                    return json!({ "ok": false, "message": msg });
+                }
                 if let Some(s) = self.sessions.values().find(|s| s.pkg == pkg && !s.headless) {
+                    #[cfg(target_os = "macos")]
+                    if let (Some(x), Some(win_id)) = (&self.x11, s.xwin.lock().unwrap().as_ref().map(|(id, _)| *id)) {
+                        x.raise_win(win_id);
+                        set_macos_dock_icon(Some(&s.pkg));
+                    }
+                    #[cfg(not(target_os = "macos"))]
                     raise_window(s.title.lock().unwrap().clone());
+                    return json!({ "ok": true, "message": "already open — focused window" });
                 }
                 self.request(start_req_for(pkg, v.get("cmp").and_then(Value::as_str), &self.apps), false);
                 json!({ "ok": true, "message": "requested" })
@@ -1364,11 +1416,31 @@ impl Host {
             },
             "apps" => json!({ "ok": true, "apps": self.apps }),
             "mirror" => {
+                if let Err(msg) = self.sanitize_state() {
+                    return json!({ "ok": false, "message": msg });
+                }
+                if let Some(s) = self.sessions.values().find(|s| s.pkg == "mirror" && !s.headless) {
+                    #[cfg(target_os = "macos")]
+                    if let (Some(x), Some(win_id)) = (&self.x11, s.xwin.lock().unwrap().as_ref().map(|(id, _)| *id)) {
+                        x.raise_win(win_id);
+                    }
+                    return json!({ "ok": true, "message": "mirror already open — focused window" });
+                }
                 println!("asking the phone to start mirroring");
                 self.d.send(1, views::start(1));
                 json!({ "ok": true, "message": "requested" })
             }
             "desktop" => {
+                if let Err(msg) = self.sanitize_state() {
+                    return json!({ "ok": false, "message": msg });
+                }
+                if let Some(s) = self.sessions.values().find(|s| s.pkg == "desktop" && !s.headless) {
+                    #[cfg(target_os = "macos")]
+                    if let (Some(x), Some(win_id)) = (&self.x11, s.xwin.lock().unwrap().as_ref().map(|(id, _)| *id)) {
+                        x.raise_win(win_id);
+                    }
+                    return json!({ "ok": true, "message": "desktop already open — focused window" });
+                }
                 println!("asking the phone to start Ready For desktop");
                 self.d.send(1, views::start(2));
                 json!({ "ok": true, "message": "requested" })
@@ -1712,7 +1784,7 @@ fn main() -> Result<()> {
         other => bail!("unknown argument {other}\n{USAGE}"),
     }
     for extra in args.iter().skip(1).filter(|a| a.starts_with("--") && mode != "--app" && mode != "--action") {
-        if !(mode == "--host" && extra == "--resize") {
+        if !(mode == "--host" && matches!(extra.as_str(), "--resize" | "--auto-exit")) {
             eprintln!("ignoring unknown argument {extra} for {mode:?}");
         }
     }
@@ -1774,6 +1846,7 @@ fn run_session(args: Vec<String>) -> Result<()> {
     watch(&[1, 15, 17, actions::SERVICE_LOCAL_EVENTS], tx.clone())?;
     let d = Daemon::connect()?;
     let is_host = mode == "--host";
+    let auto_exit = args.iter().any(|a| a == "--auto-exit");
     let is_action = mode == "--action";
     #[cfg(target_os = "macos")]
     if is_host {
@@ -1806,7 +1879,7 @@ fn run_session(args: Vec<String>) -> Result<()> {
         last_resize_poll: Instant::now(),
         view_resolution: None,
         cached_pc_address: None,
-        exit_when_idle: !is_host,
+        exit_when_idle: !is_host || auto_exit,
         sessions: HashMap::new(),
         queue: VecDeque::new(),
         inflight: None,
@@ -1822,6 +1895,17 @@ fn run_session(args: Vec<String>) -> Result<()> {
         let h_timeout = host.clone();
         glib::timeout_add_local_once(Duration::from_secs(12), move || {
             if h_timeout.borrow().sessions.is_empty() {
+                ml.quit();
+            }
+        });
+    } else if is_host && auto_exit {
+        // Safety guard: if an on-demand host never gets a live session within 25 s, exit cleanly.
+        let ml = main_loop.clone();
+        let h_timeout = host.clone();
+        glib::timeout_add_local_once(Duration::from_secs(25), move || {
+            let h = h_timeout.borrow();
+            if !h.had_session && h.sessions.is_empty() && h.inflight.is_none() && h.queue.is_empty() {
+                println!("auto-exit host: no session started within 25 s; exiting");
                 ml.quit();
             }
         });

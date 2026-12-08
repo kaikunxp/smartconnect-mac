@@ -102,6 +102,33 @@ void macos_set_window_title(uint32_t win_id, const char *title) {
     });
 }
 
+void macos_raise_window(uint32_t win_id) {
+    if (win_id == 0) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSWindow *w = findWindowByNumber(win_id);
+        if (w) {
+            if ([NSApp activationPolicy] != NSApplicationActivationPolicyRegular) {
+                [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+            }
+            [NSApp activateIgnoringOtherApps:YES];
+            if (w.isMiniaturized) {
+                [w deminiaturize:nil];
+            }
+            [w makeKeyAndOrderFront:nil];
+        }
+    });
+}
+
+void macos_close_window(uint32_t win_id) {
+    if (win_id == 0) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSWindow *w = findWindowByNumber(win_id);
+        if (w && w.isVisible) {
+            [w orderOut:nil];
+        }
+    });
+}
+
 void macos_enter_fullscreen(uint32_t win_id) {
     if (win_id == 0) return;
     dispatch_async(dispatch_get_main_queue(), ^{
