@@ -115,12 +115,6 @@ Key: ✅ verified on real hardware (Apple Silicon Mac + Motorola Razr Fold 2026)
 
 ---
 
-## Quick Install (DMG)
-
-Download the latest self-contained **`SmartConnect-0.3.0-macOS-arm64.dmg`** from [**GitHub Releases**](https://github.com/kaikunxp/smartconnect-mac/releases), open it, and drag **Smart Connect** into **Applications**.
-
-> **First Launch (Ad-Hoc Signed):** Because this open-source build is ad-hoc signed without a paid Apple Developer ID, right-click `SmartConnect.app` → **Open** (or allow it once under **System Settings → Privacy & Security**).
-
 ## Build from Source
 
 > **Runtime requirement:** The built `dist/SmartConnect.app` bundle is **100% self-contained** and requires **zero Homebrew packages** to run. Homebrew is only needed on the build machine to compile and bundle the GStreamer dylibs.
@@ -135,8 +129,8 @@ Download the latest self-contained **`SmartConnect-0.3.0-macOS-arm64.dmg`** from
 
 ### Build & Assemble `SmartConnect.app`
 ```bash
-git clone https://github.com/kaikunxp/smartconnect-mac.git
-cd smartconnect-mac
+git clone https://github.com/kaikunxp/SmartConnect-macOS.git
+cd SmartConnect-macOS
 ./build-app.sh
 ```
 
