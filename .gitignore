@@ -1,0 +1,15 @@
+# Rust build artifacts
+/target/
+**/target/
+
+# SwiftPM build artifacts
+/macos-app/.build/
+/macos-app/.swiftpm/
+
+# Built app bundle & DMG releases
+/dist/
+*.dmg
+
+# macOS metadata
+.DS_Store
+**/.DS_Store
