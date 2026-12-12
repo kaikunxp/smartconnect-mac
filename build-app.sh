@@ -25,8 +25,9 @@ cp "$ROOT/target/release/smartconnect-fex" "$MACOS/smartconnect-fex"
 cp "$ROOT/target/release/smartconnect-files" "$MACOS/smartconnect-files"
 cp "$ROOT/target/release/smartconnect-mirror" "$MACOS/smartconnect-mirror"
 cp "$ROOT/target/release/smartconnect-webcam" "$MACOS/smartconnect-webcam"
+cp "$ROOT/target/release/smartconnect-display" "$MACOS/smartconnect-display"
 
-chmod +x "$MACOS/SmartConnectMac" "$MACOS/smartconnect-ble" "$MACOS/smartconnect-crosscontrol" "$MACOS/smartconnectd" "$MACOS/smartconnect-fex" "$MACOS/smartconnect-files" "$MACOS/smartconnect-mirror" "$MACOS/smartconnect-webcam"
+chmod +x "$MACOS/SmartConnectMac" "$MACOS/smartconnect-ble" "$MACOS/smartconnect-crosscontrol" "$MACOS/smartconnectd" "$MACOS/smartconnect-fex" "$MACOS/smartconnect-files" "$MACOS/smartconnect-mirror" "$MACOS/smartconnect-webcam" "$MACOS/smartconnect-display"
 
 echo "==> Bundling self-contained GStreamer frameworks & plugins (zero Homebrew at runtime)..."
 python3 "$ROOT/bundle-gstreamer.py" "$APP"
@@ -79,7 +80,7 @@ cat > "$CONTENTS/Info.plist" <<'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.3.1</string>
+    <string>0.4.0</string>
     <key>CFBundleVersion</key>
     <string>2</string>
     <key>LSMinimumSystemVersion</key>

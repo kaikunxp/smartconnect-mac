@@ -260,6 +260,42 @@ impl LocalClipboard {
         });
     }
 
+    /// Accepts a clipboard text update directly from the native macOS Swift app (`NSPasteboard`),
+    /// avoiding periodic `pbpaste` subprocess polling.
+    pub fn push_text(&self, text: String) {
+        self.local_changed(text);
+    }
+
+    /// Accepts a clipboard image directly from the native macOS Swift app (`NSPasteboard`).
+    pub fn push_image(&self, mime: String, data: Vec<u8>) {
+        self.local_image_changed(mime, data);
+    }
+
+    /// Offers arbitrary files to the phone over `fex` (Share Hub / Send Files) and returns the
+    /// `svc 2` (`SERVICE_FILE_EX`) offer frame to send to the phone.
+    pub fn offer_files(
+        &self,
+        files: &[smartconnect_fex::server::OutFile],
+        sender_id: &str,
+        sender_name: &str,
+    ) -> Option<Value> {
+        let (port, fingerprint) = self.fex_endpoint.get()?;
+        let offer = self.fex.offer(files, sender_id, sender_name);
+        let total_bytes: usize = files.iter().map(|f| f.data.len()).sum();
+        info!(files = files.len(), bytes = total_bytes, "fex: offering Share Hub files to phone");
+        Some(json!({
+            "ver": "1.0",
+            "cmd": FEX_CMD_DOWNLOAD_FROM_PC,
+            "serviceId": SERVICE_FILE_EX,
+            "requestId": offer.task_id,
+            "port": port,
+            "fingerprint": fingerprint,
+            "token": offer.token,
+            "fexId": 0,
+            "autoDownload": true,
+        }))
+    }
+
     fn local_changed(&self, text: String) {
         if text.is_empty() {
             return;

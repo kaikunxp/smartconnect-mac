@@ -1,6 +1,60 @@
 #import <AppKit/AppKit.h>
 #import <stdint.h>
 
+typedef void (*macos_nav_cb)(uint32_t win_id, int action);
+
+@interface SCTitlebarTarget : NSObject
+@property (nonatomic, assign) uint32_t winId;
+@property (nonatomic, assign) macos_nav_cb callback;
+@property (nonatomic, weak) NSWindow *window;
+@property (nonatomic, weak) NSButton *pinButton;
+@end
+
+@implementation SCTitlebarTarget
+- (void)onBack:(id)sender {
+    (void)sender;
+    if (self.callback) self.callback(self.winId, 1);
+}
+- (void)onHome:(id)sender {
+    (void)sender;
+    if (self.callback) self.callback(self.winId, 2);
+}
+- (void)onRecents:(id)sender {
+    (void)sender;
+    if (self.callback) self.callback(self.winId, 3);
+}
+- (void)onTogglePin:(id)sender {
+    (void)sender;
+    NSWindow *w = self.window;
+    if (!w) return;
+    BOOL pinned = (w.level == NSFloatingWindowLevel);
+    w.level = pinned ? NSNormalWindowLevel : NSFloatingWindowLevel;
+    if (@available(macOS 11.0, *)) {
+        NSImage *img = [NSImage imageWithSystemSymbolName:(pinned ? @"pin" : @"pin.fill")
+                                 accessibilityDescription:@"Always on Top"];
+        self.pinButton.image = img;
+    }
+    self.pinButton.contentTintColor = pinned ? nil : [NSColor controlAccentColor];
+}
+@end
+
+static NSMutableDictionary<NSNumber *, SCTitlebarTarget *> *gTitlebarTargets = nil;
+static NSMutableDictionary<NSNumber *, id> *gCloseObservers = nil;
+
+static NSButton *makeTitlebarButton(NSString *symbol, NSString *tooltip, id target, SEL action) {
+    NSButton *btn = [NSButton buttonWithTitle:@"" target:target action:action];
+    btn.bordered = NO;
+    btn.bezelStyle = NSBezelStyleAccessoryBarAction;
+    btn.toolTip = tooltip;
+    btn.frame = NSMakeRect(0, 0, 24, 22);
+    if (@available(macOS 11.0, *)) {
+        NSImage *img = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:tooltip];
+        NSImageSymbolConfiguration *cfg = [NSImageSymbolConfiguration configurationWithPointSize:12 weight:NSFontWeightMedium];
+        btn.image = [img imageWithSymbolConfiguration:cfg];
+    }
+    return btn;
+}
+
 static NSWindow *findWindowByNumber(uint32_t win_id) {
     for (NSWindow *w in [NSApp windows]) {
         if ((uint32_t)w.windowNumber == win_id) {
@@ -26,6 +80,7 @@ void macos_set_app_icon(const char *path) {
         NSSize canvas = NSMakeSize(512, 512);
         NSRect iconRect = NSMakeRect(48, 48, 416, 416);
         NSImage *styled = [NSImage imageWithSize:canvas flipped:NO drawingHandler:^BOOL(NSRect dstRect) {
+            (void)dstRect;
             [NSGraphicsContext saveGraphicsState];
             NSBezierPath *clip = [NSBezierPath bezierPathWithRoundedRect:iconRect xRadius:94 yRadius:94];
             [clip addClip];
@@ -122,11 +177,114 @@ void macos_raise_window(uint32_t win_id) {
 void macos_close_window(uint32_t win_id) {
     if (win_id == 0) return;
     dispatch_async(dispatch_get_main_queue(), ^{
+        [gTitlebarTargets removeObjectForKey:@(win_id)];
+        id obs = gCloseObservers[@(win_id)];
+        if (obs) {
+            [[NSNotificationCenter defaultCenter] removeObserver:obs];
+            [gCloseObservers removeObjectForKey:@(win_id)];
+        }
         NSWindow *w = findWindowByNumber(win_id);
         if (w && w.isVisible) {
             [w orderOut:nil];
         }
     });
+}
+
+void macos_window_watch_close(uint32_t win_id, macos_nav_cb cb) {
+    if (win_id == 0 || !cb) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        NSWindow *w = findWindowByNumber(win_id);
+        if (!w) {
+            cb(win_id, 99);
+            return;
+        }
+        if (!gCloseObservers) {
+            gCloseObservers = [NSMutableDictionary dictionary];
+        }
+        if (gCloseObservers[@(win_id)] != nil) return;
+        id obs = [[NSNotificationCenter defaultCenter]
+            addObserverForName:NSWindowWillCloseNotification
+                        object:w
+                         queue:[NSOperationQueue mainQueue]
+                    usingBlock:^(NSNotification *note) {
+                        (void)note;
+                        id old = gCloseObservers[@(win_id)];
+                        if (old) {
+                            [[NSNotificationCenter defaultCenter] removeObserver:old];
+                            [gCloseObservers removeObjectForKey:@(win_id)];
+                        }
+                        [gTitlebarTargets removeObjectForKey:@(win_id)];
+                        cb(win_id, 99);
+                    }];
+        gCloseObservers[@(win_id)] = obs;
+    });
+}
+
+int macos_window_is_open(uint32_t win_id) {
+    if (win_id == 0) return 0;
+    __block int open = 0;
+    void (^work)(void) = ^{
+        NSWindow *w = findWindowByNumber(win_id);
+        open = (w != nil) ? 1 : 0;
+    };
+    if ([NSThread isMainThread]) {
+        work();
+    } else {
+        dispatch_sync(dispatch_get_main_queue(), work);
+    }
+    return open;
+}
+
+int macos_install_titlebar_controls(uint32_t win_id, const char *autosave_key, macos_nav_cb cb) {
+    if (win_id == 0) return 0;
+    NSString *saveKey = (autosave_key && autosave_key[0] != '\0')
+        ? [NSString stringWithUTF8String:autosave_key]
+        : nil;
+    __block int restoredSavedFrame = 0;
+    void (^work)(void) = ^{
+        NSWindow *w = findWindowByNumber(win_id);
+        if (!w) return;
+        if (!gTitlebarTargets) {
+            gTitlebarTargets = [NSMutableDictionary dictionary];
+        }
+        if (gTitlebarTargets[@(win_id)] == nil) {
+            SCTitlebarTarget *tgt = [[SCTitlebarTarget alloc] init];
+            tgt.winId = win_id;
+            tgt.callback = cb;
+            tgt.window = w;
+
+            NSButton *backBtn = makeTitlebarButton(@"chevron.backward", @"Android Back (Esc)", tgt, @selector(onBack:));
+            NSButton *homeBtn = makeTitlebarButton(@"house", @"Android Home (⌃⌥H)", tgt, @selector(onHome:));
+            NSButton *recentsBtn = makeTitlebarButton(@"square.on.square", @"Android Recents (⌃⌥R)", tgt, @selector(onRecents:));
+            NSButton *pinBtn = makeTitlebarButton(@"pin", @"Keep Window Always on Top", tgt, @selector(onTogglePin:));
+            tgt.pinButton = pinBtn;
+
+            NSStackView *stack = [NSStackView stackViewWithViews:@[backBtn, homeBtn, recentsBtn, pinBtn]];
+            stack.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+            stack.spacing = 4.0;
+            stack.edgeInsets = NSEdgeInsetsMake(0, 4, 0, 8);
+            stack.frame = NSMakeRect(0, 0, 120, 24);
+
+            NSTitlebarAccessoryViewController *acc = [[NSTitlebarAccessoryViewController alloc] init];
+            acc.view = stack;
+            acc.layoutAttribute = NSLayoutAttributeRight;
+            [w addTitlebarAccessoryViewController:acc];
+            gTitlebarTargets[@(win_id)] = tgt;
+        }
+        if (saveKey) {
+            BOOL hadSaved = [[NSUserDefaults standardUserDefaults] objectForKey:[@"NSWindow Frame " stringByAppendingString:saveKey]] != nil;
+            [w setFrameAutosaveName:saveKey];
+            if (hadSaved) {
+                restoredSavedFrame = 1;
+            }
+        }
+    };
+    if ([NSThread isMainThread]) {
+        work();
+    } else {
+        dispatch_sync(dispatch_get_main_queue(), work);
+    }
+    return restoredSavedFrame;
 }
 
 void macos_enter_fullscreen(uint32_t win_id) {

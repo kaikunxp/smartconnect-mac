@@ -92,16 +92,20 @@ async fn mount_async(id: Identity, target: MountTarget, mountpoint: std::path::P
     let nfs_task = tokio::spawn(proxy_loop(nfs_listener, remote_nfs, connector));
 
     let opts = format!(
-        "vers=3,tcp,port={local_nfs_port},mountport={local_mount_port},nolocks,locallocks,ro,soft,intr,rsize=32768,wsize=32768"
+        "vers=3,tcp,port={local_nfs_port},mountport={local_mount_port},nolocks,locallocks,ro,soft,intr,deadtimeout=5,rsize=32768,wsize=32768"
     );
     let remote_spec = format!("127.0.0.1:{}", target.path);
 
-    let out = tokio::process::Command::new("/sbin/mount_nfs")
-        .args(["-o", &opts, &remote_spec])
-        .arg(&mountpoint)
-        .output()
-        .await
-        .context("running /sbin/mount_nfs")?;
+    let mp_clone = mountpoint.clone();
+    let out = tokio::task::spawn_blocking(move || {
+        Command::new("/sbin/mount_nfs")
+            .args(["-o", &opts, &remote_spec])
+            .arg(&mp_clone)
+            .output()
+    })
+    .await
+    .context("joining /sbin/mount_nfs task")?
+    .context("running /sbin/mount_nfs")?;
 
     if !out.status.success() {
         mount_task.abort();
@@ -123,10 +127,17 @@ async fn mount_async(id: Identity, target: MountTarget, mountpoint: std::path::P
         .status()
         .is_ok_and(|s| s.success());
     if !umount_ok {
-        let _ = Command::new("/usr/sbin/diskutil")
-            .args(["unmount", "force"])
+        let force_ok = Command::new("/sbin/umount")
+            .arg("-f")
             .arg(&mountpoint)
-            .status();
+            .status()
+            .is_ok_and(|s| s.success());
+        if !force_ok {
+            let _ = Command::new("/usr/sbin/diskutil")
+                .args(["unmount", "force"])
+                .arg(&mountpoint)
+                .status();
+        }
     }
 
     mount_task.abort();

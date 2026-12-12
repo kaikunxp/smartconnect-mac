@@ -91,7 +91,7 @@ pub fn scancode(key: &str) -> Option<(i64, i64)> {
         "Control_R" => (0x1D, E0),
         "KP_Divide" => (0x35, E0),
         "Print" | "Sys_Req" => (0x37, E0),
-        "Alt_R" | "ISO_Level3_Shift" | "Meta_R" => (0x38, E0),
+        "ISO_Level3_Shift" => (0x38, E0),
         "Home" => (0x47, E0),
         "Up" => (0x48, E0),
         "Page_Up" | "Prior" => (0x49, E0),

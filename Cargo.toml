@@ -7,7 +7,7 @@ description = "smartconnectd: native macOS peer for the Motorola Smart Connect p
 readme = "README.md"
 
 [workspace]
-members = ["fex", "files", "mirror", "webcam"]
+members = ["fex", "files", "mirror", "webcam", "display"]
 resolver = "3"
 
 [dependencies]

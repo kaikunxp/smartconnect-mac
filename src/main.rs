@@ -219,7 +219,7 @@ async fn main() -> Result<()> {
     tokio::spawn(smartconnect::hotspot::run(daemon.clone()));
 
     #[cfg(target_os = "macos")]
-    {
+    if std::env::var("SMARTCONNECT_NATIVE_CLIPBOARD").as_deref() != Ok("1") {
         let clipboard = daemon.clipboard.clone();
         tokio::spawn(async move {
             if let Err(e) = clipboard.watch().await {

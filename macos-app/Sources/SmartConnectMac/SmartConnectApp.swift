@@ -83,7 +83,7 @@ struct SmartConnectMacApp: App {
                         openWindow(id: "main")
                     }
                     appDelegate.onTerminate = { [weak client] in
-                        Task { @MainActor in
+                        MainActor.assumeIsolated {
                             client?.shutdown()
                         }
                     }
@@ -93,6 +93,16 @@ struct SmartConnectMacApp: App {
         .defaultSize(width: 1160, height: 760)
         .windowToolbarStyle(.unified(showsTitle: false))
         .commands {
+            CommandGroup(replacing: .appSettings) {
+                Button("Settings…") {
+                    client.selectedTab = .settings
+                    NSApp.setActivationPolicy(.regular)
+                    NSApp.activate(ignoringOtherApps: true)
+                    openWindow(id: "main")
+                }
+                .keyboardShortcut(",", modifiers: .command)
+            }
+
             CommandMenu("Smart Connect") {
                 Button("Command Palette…") {
                     showCommandPalette = true
@@ -141,6 +151,6 @@ struct SmartConnectMacApp: App {
                   : "iphone.slash")
                 .symbolRenderingMode(.hierarchical)
         }
-        .menuBarExtraStyle(.menu)
+        .menuBarExtraStyle(.window)
     }
 }

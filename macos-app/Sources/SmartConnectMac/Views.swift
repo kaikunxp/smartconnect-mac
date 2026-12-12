@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import WebKit
+import UniformTypeIdentifiers
 
 // MARK: - macOS 26 / 27 Liquid Glass Design System
 
@@ -941,13 +942,13 @@ struct OverviewTab: View {
                             }
 
                             QuickActionCard(
-                                title: client.phoneMounted ? "Open ~/Phone" : "Mount Storage",
-                                subtitle: client.phoneMounted ? "Mounted natively in Finder" : "Browse /sdcard via NFSv3",
+                                title: client.phoneMounted ? "Open ~/Phone" : (client.phoneMounting ? "Mounting…" : "Mount Storage"),
+                                subtitle: client.phoneMounted ? "Mounted natively in Finder" : (client.phoneMounting ? "Connecting via NFSv3…" : "Browse /sdcard via NFSv3"),
                                 icon: "externaldrive.connected.to.line.below",
                                 tint: .blue
                             ) {
                                 if client.phoneMounted { client.revealPhoneInFinder() }
-                                else { client.mountPhone() }
+                                else { client.mountPhone(openInFinder: true) }
                             }
 
                             QuickActionCard(
@@ -1209,7 +1210,14 @@ struct MirrorControlTab: View {
                                 .frame(width: 52, height: 52)
                                 .background(Color.indigo.opacity(0.14), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                             Spacer()
-                            StatusPill(text: client.crossControlActive ? "Armed (\(client.crossControlEdge.label))" : "Off", color: client.crossControlActive ? .green : .secondary)
+                            StatusPill(
+                                text: client.crossControlActive
+                                    ? "Armed (\(client.crossControlEdge.label))"
+                                    : (client.hasAccessibilityPermission ? "Ready" : "Permission Needed"),
+                                color: client.crossControlActive
+                                    ? .green
+                                    : (client.hasAccessibilityPermission ? .secondary : .orange)
+                            )
                         }
 
                         Text("Cross Control")
@@ -1231,12 +1239,21 @@ struct MirrorControlTab: View {
                         Spacer(minLength: 8)
 
                         HStack(spacing: 12) {
-                            Button(client.crossControlActive ? "Disarm Cross Control" : "Arm Cross Control") {
-                                client.toggleCrossControl()
+                            if !client.hasAccessibilityPermission && !client.crossControlActive {
+                                Button("Grant Accessibility Permission") {
+                                    client.requestAccessibilityPermission()
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(.orange)
+                                .controlSize(.large)
+                            } else {
+                                Button(client.crossControlActive ? "Disarm Cross Control" : "Arm Cross Control") {
+                                    client.toggleCrossControl()
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.large)
+                                .disabled(!client.status.connected && !client.crossControlActive)
                             }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.large)
-                            .disabled(!client.status.connected && !client.crossControlActive)
 
                             Button("Accessibility Settings") {
                                 if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
@@ -1251,6 +1268,91 @@ struct MirrorControlTab: View {
                     .frame(maxWidth: .infinity, minHeight: 270, alignment: .topLeading)
                     .liquidGlassCard(cornerRadius: 22)
                 }
+
+                // Wireless Second Display Card (Sidecar-style Mac -> Phone display)
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack {
+                        Image(systemName: "rectangle.on.rectangle.angled")
+                            .font(.system(size: 24, weight: .semibold))
+                            .foregroundStyle(.teal)
+                            .frame(width: 48, height: 48)
+                            .background(Color.teal.opacity(0.14), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Wireless Second Display")
+                                .font(.system(size: 20, weight: .bold, design: .rounded))
+                            Text("Stream your Mac display to your Motorola phone over WebRTC H.264 (VideoToolbox) with touch, mouse & keyboard input back to macOS.")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        StatusPill(
+                            text: client.secondDisplayActive
+                                ? "Streaming"
+                                : (!client.hasScreenRecordingPermission
+                                   ? "Permission Needed"
+                                   : (client.status.connected ? "Ready" : "Offline")),
+                            color: client.secondDisplayActive
+                                ? .green
+                                : (!client.hasScreenRecordingPermission
+                                   ? .orange
+                                   : (client.status.connected ? .teal : .secondary))
+                        )
+                    }
+
+                    HStack(spacing: 12) {
+                        if !client.hasScreenRecordingPermission && !client.secondDisplayActive {
+                            Button {
+                                client.requestScreenRecordingPermission()
+                            } label: {
+                                Label("Grant Screen Recording Permission", systemImage: "lock.shield")
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.orange)
+                            .controlSize(.large)
+                        } else if client.secondDisplayActive {
+                            Button {
+                                client.stopSecondDisplay()
+                            } label: {
+                                Label("Stop Second Display", systemImage: "stop.fill")
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.red)
+                            .controlSize(.large)
+                        } else {
+                            HStack(spacing: 10) {
+                                Button {
+                                    client.startSecondDisplay(extend: true)
+                                } label: {
+                                    Label("Extend Mac Display", systemImage: "rectangle.badge.plus")
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(.teal)
+                                .controlSize(.large)
+                                .disabled(!client.status.connected)
+
+                                Button {
+                                    client.startSecondDisplay(extend: false)
+                                } label: {
+                                    Label("Mirror Mac", systemImage: "display")
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.large)
+                                .disabled(!client.status.connected)
+                            }
+                        }
+
+                        Button("Screen Recording Settings") {
+                            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+                                NSWorkspace.shared.open(url)
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.large)
+                    }
+                }
+                .padding(24)
+                .frame(maxWidth: .infinity, alignment: .topLeading)
+                .liquidGlassCard(cornerRadius: 22)
             }
             .padding(28)
         }
@@ -1983,89 +2085,185 @@ struct MessagesTab: View {
 
 struct FilesTab: View {
     @ObservedObject var client: DaemonClient
+    @State private var isDropTargeted = false
+
+    private let quickFolders: [(label: String, icon: String, relPath: String)] = [
+        ("Camera", "camera.fill", "DCIM/Camera"),
+        ("Screenshots", "photo.on.rectangle", "Pictures/Screenshots"),
+        ("Downloads", "arrow.down.circle.fill", "Download"),
+        ("Documents", "doc.fill", "Documents"),
+    ]
 
     var body: some View {
         ScrollView {
-            HStack(alignment: .top, spacing: 20) {
-                VStack(alignment: .leading, spacing: 16) {
-                    HStack {
-                        Image(systemName: "externaldrive.connected.to.line.below")
-                            .font(.system(size: 26, weight: .semibold))
-                            .foregroundStyle(.blue)
-                            .frame(width: 52, height: 52)
-                            .background(Color.blue.opacity(0.14), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        Spacer()
-                        StatusPill(text: client.phoneMounted ? "Mounted" : "Unmounted", color: client.phoneMounted ? .green : .secondary)
-                    }
-
-                    Text("Phone Storage → Mac")
-                        .font(.system(size: 20, weight: .bold, design: .rounded))
-
-                    Text("Mounts your phone's /sdcard directly into Finder at ~/Phone using macOS's built-in NFSv3 client over mutual TLS — no macFUSE or kernel extensions required.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    Spacer(minLength: 12)
-
-                    HStack(spacing: 12) {
-                        Button(client.phoneMounted ? "Unmount ~/Phone" : "Mount Phone Storage") {
-                            client.toggleMountPhone()
+            VStack(spacing: 20) {
+                HStack(alignment: .top, spacing: 20) {
+                    VStack(alignment: .leading, spacing: 16) {
+                        HStack {
+                            Image(systemName: "externaldrive.connected.to.line.below")
+                                .font(.system(size: 26, weight: .semibold))
+                                .foregroundStyle(.blue)
+                                .frame(width: 52, height: 52)
+                                .background(Color.blue.opacity(0.14), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            Spacer()
+                            StatusPill(text: client.phoneMounted ? "Mounted" : (client.phoneMounting ? "Mounting…" : "Unmounted"), color: client.phoneMounted ? .green : .secondary)
                         }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.large)
-                        .disabled(!client.status.connected && !client.phoneMounted)
+
+                        Text("Phone Storage → Mac")
+                            .font(.system(size: 20, weight: .bold, design: .rounded))
+
+                        Text("Mounts your phone's /sdcard directly into Finder at ~/Phone using macOS's built-in NFSv3 client over mutual TLS — no macFUSE or kernel extensions required.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
 
                         if client.phoneMounted {
-                            Button("Open in Finder") {
-                                client.revealPhoneInFinder()
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("Quick Access")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(.secondary)
+                                HStack(spacing: 8) {
+                                    ForEach(quickFolders, id: \.relPath) { folder in
+                                        Button {
+                                            client.openPhoneSubfolder(folder.relPath)
+                                        } label: {
+                                            Label(folder.label, systemImage: folder.icon)
+                                                .font(.caption.weight(.medium))
+                                        }
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.small)
+                                    }
+                                }
                             }
-                            .buttonStyle(.bordered)
+                        }
+
+                        Spacer(minLength: 12)
+
+                        HStack(spacing: 12) {
+                            Button(client.phoneMounted ? "Unmount ~/Phone" : (client.phoneMounting ? "Mounting…" : "Mount Phone Storage")) {
+                                client.toggleMountPhone()
+                            }
+                            .buttonStyle(.borderedProminent)
                             .controlSize(.large)
+                            .disabled((!client.status.connected && !client.phoneMounted) || client.phoneMounting)
+
+                            if client.phoneMounted {
+                                Button("Open in Finder") {
+                                    client.revealPhoneInFinder()
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.large)
+                            }
                         }
                     }
-                }
-                .padding(24)
-                .frame(maxWidth: .infinity, minHeight: 260, alignment: .topLeading)
-                .liquidGlassCard(cornerRadius: 22)
+                    .padding(24)
+                    .frame(maxWidth: .infinity, minHeight: 260, alignment: .topLeading)
+                    .liquidGlassCard(cornerRadius: 22)
 
-                VStack(alignment: .leading, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 16) {
+                        HStack {
+                            Image(systemName: "folder.badge.person.crop")
+                                .font(.system(size: 26, weight: .semibold))
+                                .foregroundStyle(.purple)
+                                .frame(width: 52, height: 52)
+                                .background(Color.purple.opacity(0.14), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            Spacer()
+                            StatusPill(text: client.sharingActive ? "Sharing" : "Idle", color: client.sharingActive ? .green : .secondary)
+                        }
+
+                        Text("Mac Folder → Phone")
+                            .font(.system(size: 20, weight: .bold, design: .rounded))
+
+                        Text("Share any local Mac directory so you can browse and download files directly from the Smart Connect app on your Motorola phone.")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+
+                        if let path = client.sharedFolderPath, client.sharingActive {
+                            Label(path, systemImage: "checkmark.circle.fill")
+                                .foregroundStyle(.green)
+                                .font(.caption)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+
+                        Spacer(minLength: 12)
+
+                        Button(client.sharingActive ? "Stop Sharing" : "Choose Folder to Share…") {
+                            client.toggleShareFolder()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.large)
+                    }
+                    .padding(24)
+                    .frame(maxWidth: .infinity, minHeight: 260, alignment: .topLeading)
+                    .liquidGlassCard(cornerRadius: 22)
+                }
+
+                // Share Hub (Drag-and-Drop File Push → Phone via fex)
+                VStack(alignment: .leading, spacing: 14) {
                     HStack {
-                        Image(systemName: "folder.badge.person.crop")
+                        Image(systemName: "paperplane.circle.fill")
                             .font(.system(size: 26, weight: .semibold))
-                            .foregroundStyle(.purple)
-                            .frame(width: 52, height: 52)
-                            .background(Color.purple.opacity(0.14), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .foregroundStyle(.teal)
+                            .frame(width: 48, height: 48)
+                            .background(Color.teal.opacity(0.14), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Share Hub — Send to Phone")
+                                .font(.system(size: 18, weight: .bold, design: .rounded))
+                            Text("Drop photos, PDFs, or files here to send them directly to your phone over LAN.")
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                        }
                         Spacer()
-                        StatusPill(text: client.sharingActive ? "Sharing" : "Idle", color: client.sharingActive ? .green : .secondary)
+                        Button(client.sendingFiles ? "Sending…" : "Choose Files…") {
+                            client.chooseFilesToSend()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(.teal)
+                        .disabled(!client.status.connected || client.sendingFiles)
                     }
 
-                    Text("Mac Folder → Phone")
-                        .font(.system(size: 20, weight: .bold, design: .rounded))
-
-                    Text("Share any local Mac directory so you can browse and download files directly from the Smart Connect app on your Motorola phone.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    if let path = client.sharedFolderPath, client.sharingActive {
-                        Label(path, systemImage: "checkmark.circle.fill")
-                            .foregroundStyle(.green)
-                            .font(.caption)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(
+                                isDropTargeted ? Color.teal : Color.primary.opacity(0.16),
+                                style: StrokeStyle(lineWidth: isDropTargeted ? 2 : 1.5, dash: [6, 5])
+                            )
+                            .background(
+                                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                    .fill(isDropTargeted ? Color.teal.opacity(0.10) : Color.primary.opacity(0.03))
+                            )
+                        VStack(spacing: 6) {
+                            Image(systemName: isDropTargeted ? "arrow.down.doc.fill" : "tray.and.arrow.up")
+                                .font(.system(size: 24, weight: .medium))
+                                .foregroundStyle(isDropTargeted ? .teal : .secondary)
+                            Text(isDropTargeted ? "Release to send to your phone" : "Drag and drop files or photos here")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(isDropTargeted ? .teal : .secondary)
+                        }
+                        .padding(.vertical, 24)
                     }
-
-                    Spacer(minLength: 12)
-
-                    Button(client.sharingActive ? "Stop Sharing" : "Choose Folder to Share…") {
-                        client.toggleShareFolder()
+                    .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
+                        var urls: [URL] = []
+                        let group = DispatchGroup()
+                        for provider in providers {
+                            group.enter()
+                            _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                                if let url { urls.append(url) }
+                                group.leave()
+                            }
+                        }
+                        group.notify(queue: .main) {
+                            if !urls.isEmpty {
+                                client.sendFilesToPhone(urls)
+                            }
+                        }
+                        return true
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.large)
                 }
                 .padding(24)
-                .frame(maxWidth: .infinity, minHeight: 260, alignment: .topLeading)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .liquidGlassCard(cornerRadius: 22)
             }
             .padding(28)
@@ -2161,6 +2359,26 @@ struct SettingsTab: View {
                                 Text("Hide Dock Icon When Window Is Closed")
                                     .font(.subheadline.weight(.medium))
                                 Text("Keep notifications, clipboard sync, and auto-reconnect running in the menu bar without a Dock icon when closed.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .toggleStyle(.switch)
+                        Toggle(isOn: $client.autoMountPhone) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Auto-Mount ~/Phone on Connect")
+                                    .font(.subheadline.weight(.medium))
+                                Text("Automatically mount your phone's storage in Finder when connected and unmount on disconnect.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .toggleStyle(.switch)
+                        Toggle(isOn: $client.syncFocusDND) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Sync macOS Focus / Do Not Disturb")
+                                    .font(.subheadline.weight(.medium))
+                                Text("Automatically pause forwarded phone notifications while macOS Focus or Do Not Disturb is active.")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
@@ -2268,6 +2486,7 @@ struct SettingsTab: View {
                             Text("Keyboard Shortcuts")
                                 .font(.system(size: 16, weight: .semibold, design: .rounded))
                             SettingRow(label: "Command Palette", value: "⌘K")
+                            SettingRow(label: "Settings", value: "⌘,")
                             SettingRow(label: "Pair New Phone", value: "⇧⌘P")
                             SettingRow(label: "Switch Tabs", value: "⌘1 – ⌘8")
                             SettingRow(label: "Release Cross Control", value: "⌃⌥⎋")
@@ -2280,7 +2499,7 @@ struct SettingsTab: View {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("About Smart Connect")
                                 .font(.system(size: 16, weight: .semibold, design: .rounded))
-                            Text("Native macOS port of smartconnect-Linux (v0.3.1).")
+                            Text("Native macOS port of smartconnect-Linux (v0.4.0).")
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
                             Text("Self-contained app bundle with native SwiftUI, CoreBluetooth, VideoToolbox H.264, and NFSv3 storage mount.")
@@ -2641,7 +2860,7 @@ struct CommandPaletteView: View {
     }
 }
 
-// MARK: - Persistent Menu Bar Extra View
+// MARK: - Control Center-Style Persistent Menu Bar Popover
 
 struct MenuBarView: View {
     @ObservedObject var client: DaemonClient
@@ -2657,78 +2876,305 @@ struct MenuBarView: View {
     }
 
     var body: some View {
-        Group {
-            Text("\(client.effectiveDeviceName) — \(client.status.connected ? "Connected" : (client.status.paired ? "Standby" : "Not Paired"))")
-
-            if client.status.connected {
-                if let bat = client.status.battery {
-                    Text("Battery: \(bat)%\(client.status.charging ? " (Charging)" : "") · Wi-Fi: \(client.status.wifi ? signalLabel(client.status.wifiSignal) : "Offline")")
+        VStack(alignment: .leading, spacing: 14) {
+            // Header: Device + Status + Connect/Disconnect
+            HStack(spacing: 10) {
+                ZStack {
+                    Circle()
+                        .fill((client.status.connected ? Color.green : Color.orange).opacity(0.18))
+                        .frame(width: 34, height: 34)
+                    Image(systemName: client.status.connected ? "iphone.radiowaves.left.and.right" : "iphone.slash")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(client.status.connected ? .green : .orange)
                 }
-                if let cell = client.status.cellSignal {
-                    Text("Cellular: \(signalLabel(cell)) (\(cell)/4)")
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(client.effectiveDeviceName)
+                        .font(.system(size: 14, weight: .semibold))
+                        .lineLimit(1)
+                    if client.status.connected {
+                        HStack(spacing: 8) {
+                            if let bat = client.status.battery {
+                                HStack(spacing: 3) {
+                                    BatteryLevelIcon(level: bat, charging: client.status.charging, scale: 0.78)
+                                    Text("\(bat)%")
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            WifiSignalIcon(connected: client.status.wifi, level: client.status.wifiSignal, size: 11)
+                            if let cell = client.status.cellSignal {
+                                CellularSignalIcon(level: cell, height: 9)
+                            }
+                        }
+                    } else {
+                        Text(client.status.paired ? "Standby · Ready to connect" : "Not Paired")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                if client.status.connected {
+                    Button("Disconnect") {
+                        Task { await client.disconnectPhone() }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                } else if client.status.paired {
+                    Button("Connect") {
+                        Task { await client.connectPhone() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                } else {
+                    Button("Pair…") {
+                        showMainWindow()
+                        Task { await client.requestPairingQR() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
                 }
             }
 
-            Divider()
+            // 2x2 Control Center Grid
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                ControlCenterTile(
+                    title: "Mirror Phone",
+                    subtitle: "WebRTC H.264",
+                    icon: "iphone.gen3.radiowaves.left.and.right",
+                    active: false,
+                    tint: .cyan,
+                    disabled: !client.status.connected
+                ) {
+                    client.startMirror(desktop: false)
+                }
 
-            Button("Open Smart Connect") {
-                showMainWindow()
+                ControlCenterTile(
+                    title: "Desktop",
+                    subtitle: "Ready For",
+                    icon: "macwindow",
+                    active: false,
+                    tint: .blue,
+                    disabled: !client.status.connected
+                ) {
+                    client.startMirror(desktop: true)
+                }
+
+                ControlCenterTile(
+                    title: "Cross Control",
+                    subtitle: client.crossControlActive ? "Armed" : "Off",
+                    icon: "cursorarrow.motionlines",
+                    active: client.crossControlActive,
+                    tint: .indigo,
+                    disabled: !client.status.connected && !client.crossControlActive
+                ) {
+                    client.toggleCrossControl()
+                }
+
+                ControlCenterTile(
+                    title: client.phoneMounted ? "~/Phone" : (client.phoneMounting ? "Mounting…" : "Mount Files"),
+                    subtitle: client.phoneMounted ? "Open Finder" : (client.phoneMounting ? "Connecting…" : "NFSv3"),
+                    icon: "externaldrive.connected.to.line.below",
+                    active: client.phoneMounted,
+                    tint: .purple,
+                    disabled: !client.status.connected && !client.phoneMounted
+                ) {
+                    if client.phoneMounted { client.revealPhoneInFinder() }
+                    else { client.mountPhone(openInFinder: true) }
+                }
             }
 
-            Menu("Jump to Section") {
-                ForEach(SidebarTab.allCases) { tab in
-                    Button(tab.rawValue) {
-                        showMainWindow(tab: tab)
+            // Secondary quick strip: Second Display, Webcam, Messages
+            HStack(spacing: 8) {
+                Button {
+                    client.toggleSecondDisplay()
+                } label: {
+                    Label(client.secondDisplayActive ? "Stop Display" : "2nd Display", systemImage: "display")
+                        .font(.caption.weight(.medium))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .tint(client.secondDisplayActive ? .teal : .secondary)
+                .controlSize(.small)
+                .disabled(!client.status.connected && !client.secondDisplayActive)
+
+                Button {
+                    client.toggleWebcam()
+                } label: {
+                    Label(client.webcamActive ? "Stop Cam" : "Webcam", systemImage: "video")
+                        .font(.caption.weight(.medium))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .tint(client.webcamActive ? .pink : .secondary)
+                .controlSize(.small)
+                .disabled(!client.status.connected && !client.webcamActive)
+
+                Button {
+                    client.toggleHotspot()
+                } label: {
+                    Label(client.hotspotActive ? "Stop Hotspot" : "Hotspot", systemImage: "personalhotspot")
+                        .font(.caption.weight(.medium))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .tint(client.hotspotActive ? .green : .secondary)
+                .controlSize(.small)
+                .disabled(!client.status.connected && !client.hotspotActive)
+
+                Button {
+                    if client.streamAndroidMessages {
+                        client.launchAndroidMessages()
+                    } else {
+                        showMainWindow(tab: .messages)
+                    }
+                } label: {
+                    Label("Messages", systemImage: "message")
+                        .font(.caption.weight(.medium))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(!client.status.connected)
+            }
+
+            // Recent notifications preview (top 2)
+            if !client.visibleNotifications.isEmpty {
+                Divider().opacity(0.4)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Notifications")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button("View All") {
+                            showMainWindow(tab: .notifications)
+                        }
+                        .buttonStyle(.plain)
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
+                    }
+                    ForEach(client.visibleNotifications.prefix(2)) { notif in
+                        HStack(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(notif.title.isEmpty ? notif.app : notif.title)
+                                    .font(.caption.weight(.semibold))
+                                    .lineLimit(1)
+                                Text(notif.body)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                            Button {
+                                client.dismissNotification(key: notif.key)
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(.quaternary.opacity(0.35), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
                 }
             }
 
-            Divider()
+            Divider().opacity(0.4)
 
-            if client.status.connected {
-                Button("Mirror Phone Screen") {
-                    client.startMirror(desktop: false)
+            // Footer actions
+            HStack(spacing: 8) {
+                Button {
+                    showMainWindow()
+                } label: {
+                    Label("Dashboard", systemImage: "macwindow")
+                        .font(.caption.weight(.medium))
                 }
-                Button("Ready For Desktop") {
-                    client.startMirror(desktop: true)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                if let rel = client.updater.availableRelease {
+                    Button {
+                        showMainWindow(tab: .settings)
+                    } label: {
+                        Label(rel.tagName, systemImage: "arrow.down.circle.fill")
+                            .font(.caption.weight(.medium))
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
                 }
-                Button(client.crossControlActive ? "Disarm Cross Control" : "Arm Cross Control") {
-                    client.toggleCrossControl()
+
+                Spacer()
+
+                Button {
+                    showMainWindow(tab: .settings)
+                } label: {
+                    Image(systemName: "gearshape")
                 }
-                Button(client.webcamActive ? "Stop Phone Webcam" : "Start Phone Webcam") {
-                    client.toggleWebcam()
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Settings (⌘,)")
+
+                Button {
+                    client.shutdown()
+                    NSApp.terminate(nil)
+                } label: {
+                    Image(systemName: "power")
                 }
-                Button(client.phoneMounted ? "Open ~/Phone in Finder" : "Mount Phone Storage") {
-                    if client.phoneMounted { client.revealPhoneInFinder() }
-                    else { client.mountPhone() }
-                }
-                Divider()
-                Button("Disconnect") {
-                    Task { await client.disconnectPhone() }
-                }
-            } else if client.status.paired {
-                Button("Connect") {
-                    Task { await client.connectPhone() }
-                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help("Quit Smart Connect")
             }
-
-            Button("Pair New Phone…") {
-                showMainWindow()
-                Task { await client.requestPairingQR() }
-            }
-
-            Button(client.updater.availableRelease.map { "Update Available (\($0.tagName))…" } ?? "Check for Updates…") {
-                showMainWindow(tab: .settings)
-                Task { await client.updater.checkForUpdates() }
-            }
-
-            Divider()
-
-            Button("Quit Smart Connect") {
-                client.shutdown()
-                NSApp.terminate(nil)
-            }
-            .keyboardShortcut("q")
         }
+        .padding(14)
+        .frame(width: 332)
+    }
+}
+
+struct ControlCenterTile: View {
+    let title: String
+    let subtitle: String
+    let icon: String
+    let active: Bool
+    let tint: Color
+    let disabled: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: icon)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(active ? .white : tint)
+                    .frame(width: 30, height: 30)
+                    .background(active ? tint : tint.opacity(0.16), in: Circle())
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Text(subtitle)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 9)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                active ? tint.opacity(0.18) : Color.primary.opacity(0.06),
+                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(active ? tint.opacity(0.45) : Color.white.opacity(0.08), lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .opacity(disabled ? 0.45 : 1.0)
     }
 }

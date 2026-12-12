@@ -152,6 +152,26 @@ enum Ev {
     DaemonGone,
     /// A command on the host's control socket, with where to send the one-line reply.
     Ctl(Value, mpsc::Sender<String>),
+    /// Native macOS titlebar accessory button clicked: (win_id, action: 1=Back, 2=Home, 3=Recents).
+    #[cfg(target_os = "macos")]
+    TitlebarAction(u32, i32),
+    /// Native macOS NSWindow closed by the user (red close button / Cmd+W).
+    #[cfg(target_os = "macos")]
+    WindowClosed(u32),
+}
+
+#[cfg(target_os = "macos")]
+static TITLEBAR_TX: Mutex<Option<EvTx>> = Mutex::new(None);
+
+#[cfg(target_os = "macos")]
+extern "C" fn on_macos_titlebar_action(win_id: u32, action: std::ffi::c_int) {
+    if let Some(tx) = TITLEBAR_TX.lock().unwrap().as_ref() {
+        if action == 99 {
+            let _ = tx.send(Ev::WindowClosed(win_id));
+        } else {
+            let _ = tx.send(Ev::TitlebarAction(win_id, action));
+        }
+    }
 }
 
 thread_local! {
@@ -643,8 +663,9 @@ impl Session {
     }
 
     /// Tears the window down. `tell_phone`: we are the ones closing, so ask the phone to end the session.
+    /// `teardown_sync`: set false when the whole process is about to exit so a slow Cocoa GL teardown cannot hang exit.
     /// Returns false when the session was already closing.
-    fn close(&self, why: &str, tell_phone: bool) -> bool {
+    fn close_ex(&self, why: &str, tell_phone: bool, teardown_sync: bool) -> bool {
         let (d, held) = {
             let mut st = self.st.lock().unwrap();
             if std::mem::replace(&mut st.closing, true) {
@@ -664,12 +685,25 @@ impl Session {
             }
             self.d.send15(7, Some(json!({ "sessionId": self.sid, "error": 0 })));
         }
-        let _ = self.pipeline.set_state(gst::State::Null);
+        if teardown_sync {
+            let _ = self.pipeline.set_state(gst::State::Null);
+        } else {
+            let p = self.pipeline.clone();
+            std::thread::spawn(move || {
+                let _ = p.set_state(gst::State::Null);
+            });
+        }
         true
     }
 
-    /// Window closed (the sink posts an error), stream ended, or ICE down for > 5 s.
+    /// Window closed (the sink posts an error or NSWindow closed), stream ended, or ICE down for > 5 s.
     fn poll_dead(&self) -> Option<String> {
+        #[cfg(target_os = "macos")]
+        if let Some((win_id, _)) = *self.xwin.lock().unwrap() {
+            if unsafe { macos_window_is_open(win_id) } == 0 {
+                return Some("window closed".into());
+            }
+        }
         if let Some(bus) = self.pipeline.bus() {
             while let Some(msg) = bus.pop() {
                 match msg.view() {
@@ -737,6 +771,13 @@ unsafe extern "C" {
     fn macos_set_window_title(win_id: u32, title: *const std::ffi::c_char);
     fn macos_raise_window(win_id: u32);
     fn macos_close_window(win_id: u32);
+    fn macos_window_watch_close(win_id: u32, cb: extern "C" fn(u32, std::ffi::c_int));
+    fn macos_window_is_open(win_id: u32) -> std::ffi::c_int;
+    fn macos_install_titlebar_controls(
+        win_id: u32,
+        autosave_key: *const std::ffi::c_char,
+        cb: extern "C" fn(u32, std::ffi::c_int),
+    ) -> std::ffi::c_int;
     fn macos_enter_fullscreen(win_id: u32);
     fn macos_fit_retina_window(win_id: u32, vid_w: u32, vid_h: u32, divisor: f64);
     fn macos_window_metrics(win_id: u32, out_w: *mut u32, out_h: *mut u32, out_scale: *mut f64) -> std::ffi::c_int;
@@ -874,11 +915,20 @@ impl Session {
                     x.set_title(win, &title, true);
                     #[cfg(target_os = "macos")]
                     {
+                        unsafe { macos_window_watch_close(win, on_macos_titlebar_action) };
                         if self.pkg == "desktop" {
                             unsafe { macos_enter_fullscreen(win) };
                         } else {
+                            let save_key = std::ffi::CString::new(format!("SmartConnectApp.{}", self.pkg)).ok();
+                            let restored = unsafe {
+                                macos_install_titlebar_controls(
+                                    win,
+                                    save_key.as_ref().map_or(std::ptr::null(), |c| c.as_ptr()),
+                                    on_macos_titlebar_action,
+                                )
+                            } != 0;
                             let mode = mirror_scale_mode();
-                            if mode != "standard" {
+                            if !restored && mode != "standard" {
                                 if let Some((vw, vh)) = self.st.lock().unwrap().resize.stream_size() {
                                     let divisor = if mode == "balanced" { 1.5 } else { 0.0 };
                                     unsafe { macos_fit_retina_window(win, vw, vh, divisor) };
@@ -1065,7 +1115,11 @@ impl Host {
                     x.release_window(win_id);
                 }
             }
-            s.close(why, tell_phone);
+            let exiting = self.exit_when_idle
+                && self.sessions.is_empty()
+                && self.inflight.is_none()
+                && self.queue.is_empty();
+            s.close_ex(why, tell_phone, !exiting);
         }
         #[cfg(target_os = "macos")]
         {
@@ -1843,6 +1897,10 @@ fn run_session(args: Vec<String>) -> Result<()> {
 
     let (raw_tx, rx) = mpsc::channel::<Ev>();
     let tx = EvTx::new(raw_tx, main_loop.context());
+    #[cfg(target_os = "macos")]
+    {
+        *TITLEBAR_TX.lock().unwrap() = Some(tx.clone());
+    }
     watch(&[1, 15, 17, actions::SERVICE_LOCAL_EVENTS], tx.clone())?;
     let d = Daemon::connect()?;
     let is_host = mode == "--host";
@@ -2003,6 +2061,34 @@ fn run_session(args: Vec<String>) -> Result<()> {
                             let r = h.on_ctl(&v);
                             let _ = reply.send(r.to_string());
                         }
+                        #[cfg(target_os = "macos")]
+                        Ev::TitlebarAction(win_id, action) => {
+                            let target = h.sessions.values().find(|s| {
+                                s.xwin.lock().unwrap().as_ref().is_some_and(|(id, _)| *id == win_id)
+                            }).cloned();
+                            if let Some(s) = target {
+                                if let Some(d) = s.display_id() {
+                                    let keycode = match action {
+                                        1 => Some(KEYCODE_BACK),
+                                        2 => Some(KEYCODE_HOME),
+                                        3 => Some(KEYCODE_APP_SWITCH),
+                                        _ => None,
+                                    };
+                                    if let Some(kc) = keycode {
+                                        s.android_key(d, kc);
+                                    }
+                                }
+                            }
+                        }
+                        #[cfg(target_os = "macos")]
+                        Ev::WindowClosed(win_id) => {
+                            let sid = h.sessions.values().find(|s| {
+                                s.xwin.lock().unwrap().as_ref().is_some_and(|(id, _)| *id == win_id)
+                            }).map(|s| s.sid);
+                            if let Some(sid) = sid {
+                                h.close_session(sid, "window closed by user", true);
+                            }
+                        }
                     }
                 }
                 h.tick();
@@ -2058,6 +2144,11 @@ fn run_session(args: Vec<String>) -> Result<()> {
     }
     // Let the stop messages reach the daemon before the socket closes.
     std::thread::sleep(Duration::from_millis(200));
+    #[cfg(target_os = "macos")]
+    if !is_action {
+        // Exit immediately so gst_macos_main_simple / Cocoa runloop cannot linger in the Dock.
+        std::process::exit(0);
+    }
     Ok(())
 }
 

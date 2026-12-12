@@ -18,7 +18,7 @@
 //! The passphrase is never logged: `HotspotConfig`'s Debug redacts it.
 
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use rand::Rng;
 use rand::distributions::Alphanumeric;
@@ -98,11 +98,38 @@ pub fn stop_msg() -> Value {
     json!({ "ver": VER, "cmd": CMD_STOP, "errorCode": 1313 })
 }
 
+static CURRENT_HOTSPOT: OnceLock<Mutex<Option<HotspotConfig>>> = OnceLock::new();
+
+fn hotspot_slot() -> &'static Mutex<Option<HotspotConfig>> {
+    CURRENT_HOTSPOT.get_or_init(|| Mutex::new(None))
+}
+
+/// Initiates an Instant Hotspot session from the PC side (sends `cmd 1` SoftAP config to the phone).
+pub fn start_from_pc(daemon: &Daemon) -> String {
+    let cfg = HotspotConfig::generate();
+    let ssid = cfg.ssid.clone();
+    let fp = daemon.identity.fp_hex();
+    *hotspot_slot().lock().unwrap() = Some(cfg.clone());
+    info!(ssid = %ssid, "hotspot: PC requested instant hotspot on phone");
+    let _ = daemon.to_phone.send((SERVICE_HOTSPOT, cfg.config_msg(&fp)));
+    ssid
+}
+
+/// Stops an active Instant Hotspot session from the PC side.
+pub fn stop_from_pc(daemon: &Daemon) {
+    let prev = hotspot_slot().lock().unwrap().take();
+    let _ = daemon.to_phone.send((SERVICE_HOTSPOT, stop_msg()));
+    if let Some(cfg) = prev {
+        tokio::spawn(async move {
+            forget(&cfg).await;
+        });
+    }
+}
+
 /// Runs for the daemon's lifetime, handling svc 13 messages from whichever phone is connected.
 pub async fn run(daemon: Arc<Daemon>) {
     let mut rx = daemon.from_phone.subscribe();
     let fp = daemon.identity.fp_hex();
-    let mut current: Option<HotspotConfig> = None;
     let mut joined = false;
     loop {
         let (svc, data) = match rx.recv().await {
@@ -121,29 +148,33 @@ pub async fn run(daemon: Arc<Daemon>) {
                 let cfg = HotspotConfig::generate();
                 info!(ssid = %cfg.ssid, "hotspot: phone offers its hotspot, sending config");
                 let _ = daemon.to_phone.send((SERVICE_HOTSPOT, cfg.config_msg(&fp)));
-                current = Some(cfg);
+                *hotspot_slot().lock().unwrap() = Some(cfg);
                 joined = false;
             }
-            Some(Event::Tethered) => match &current {
-                Some(cfg) => match join(cfg).await {
-                    Ok(()) => {
-                        info!(ssid = %cfg.ssid, "hotspot: joined phone hotspot");
-                        joined = true;
-                    }
-                    Err(e) => {
-                        warn!(ssid = %cfg.ssid, "hotspot: nmcli connect failed: {e}");
-                        let _ = daemon.to_phone.send((SERVICE_HOTSPOT, stop_msg()));
-                    }
-                },
-                None => warn!("hotspot: phone says tethered but we sent no config"),
-            },
+            Some(Event::Tethered) => {
+                let cfg = hotspot_slot().lock().unwrap().clone();
+                match cfg {
+                    Some(cfg) => match join(&cfg).await {
+                        Ok(()) => {
+                            info!(ssid = %cfg.ssid, "hotspot: joined phone hotspot");
+                            joined = true;
+                        }
+                        Err(e) => {
+                            warn!(ssid = %cfg.ssid, "hotspot: Wi-Fi join failed: {e}");
+                            let _ = daemon.to_phone.send((SERVICE_HOTSPOT, stop_msg()));
+                        }
+                    },
+                    None => warn!("hotspot: phone says tethered but we sent no config"),
+                }
+            }
             Some(Event::Stopped) | Some(Event::Error(_)) => {
                 if let Some(Event::Error(code)) = parse(&data) {
                     info!(code, "hotspot: phone cancelled");
                 } else {
                     info!("hotspot: phone stopped tethering");
                 }
-                if let Some(cfg) = current.take() {
+                let prev = hotspot_slot().lock().unwrap().take();
+                if let Some(cfg) = prev {
                     if joined {
                         forget(&cfg).await;
                     }

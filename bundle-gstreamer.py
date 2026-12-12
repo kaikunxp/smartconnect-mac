@@ -141,7 +141,7 @@ def main():
 
     # 2. Copy curated plugins
     roots: list[tuple[Path, Path]] = []  # (bundled_path, original_source_path)
-    for bin_name in ["smartconnect-mirror", "smartconnect-webcam"]:
+    for bin_name in ["smartconnect-mirror", "smartconnect-webcam", "smartconnect-display"]:
         bin_path = macos_dir / bin_name
         if bin_path.exists():
             make_writable(bin_path)

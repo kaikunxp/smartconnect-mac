@@ -217,6 +217,102 @@ fn json_command(daemon: &Daemon, v: &serde_json::Value) -> String {
             }
             json!({ "ok": true, "message": "sent" }).to_string()
         }
+        // {"cmd":"clipboard_push","text":"..."}: native macOS NSPasteboard push (zero subprocesses).
+        "clipboard_push" => {
+            let text = s("text");
+            if !text.is_empty() {
+                daemon.clipboard.push_text(text.to_owned());
+            }
+            json!({ "ok": true }).to_string()
+        }
+        // {"cmd":"clipboard_push_image","mime":"image/png","path":"/tmp/..."}: native macOS image clipboard push.
+        "clipboard_push_image" => {
+            let mime = s("mime");
+            let path = s("path");
+            if path.is_empty() {
+                return json!({ "ok": false, "message": "missing path" }).to_string();
+            }
+            match std::fs::read(path) {
+                Ok(bytes) => {
+                    let _ = std::fs::remove_file(path);
+                    let mime = if mime.is_empty() { "image/png" } else { mime };
+                    daemon.clipboard.push_image(mime.to_owned(), bytes);
+                    json!({ "ok": true }).to_string()
+                }
+                Err(e) => json!({ "ok": false, "message": format!("read failed: {e}") }).to_string(),
+            }
+        }
+        // {"cmd":"send_files","paths":["/path/a.jpg",...]}: Share Hub push to phone over fex (svc 2).
+        "send_files" => {
+            if !daemon.is_connected() {
+                return json!({ "ok": false, "message": "no phone connected" }).to_string();
+            }
+            let Some(paths) = v.get("paths").and_then(serde_json::Value::as_array) else {
+                return json!({ "ok": false, "message": "missing paths array" }).to_string();
+            };
+            let mut out_files = Vec::new();
+            let mut total_bytes = 0usize;
+            const MAX_SHARE_BYTES: usize = 200 * 1024 * 1024;
+            for p in paths {
+                let Some(p_str) = p.as_str() else { continue };
+                let path = std::path::Path::new(p_str);
+                let Ok(data) = std::fs::read(path) else {
+                    return json!({ "ok": false, "message": format!("could not read {}", path.display()) }).to_string();
+                };
+                total_bytes += data.len();
+                if total_bytes > MAX_SHARE_BYTES {
+                    return json!({ "ok": false, "message": "selection exceeds 200 MB Share Hub limit" }).to_string();
+                }
+                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file").to_owned();
+                let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+                let mime_type = match ext.as_str() {
+                    "png" => "image/png",
+                    "jpg" | "jpeg" => "image/jpeg",
+                    "gif" => "image/gif",
+                    "webp" => "image/webp",
+                    "heic" => "image/heic",
+                    "mp4" | "m4v" => "video/mp4",
+                    "mov" => "video/quicktime",
+                    "mp3" => "audio/mpeg",
+                    "pdf" => "application/pdf",
+                    "txt" => "text/plain",
+                    "zip" => "application/zip",
+                    _ => "application/octet-stream",
+                }.to_owned();
+                out_files.push(smartconnect_fex::server::OutFile {
+                    name,
+                    mime_type,
+                    data: data.into(),
+                });
+            }
+            if out_files.is_empty() {
+                return json!({ "ok": false, "message": "no readable files selected" }).to_string();
+            }
+            let Some(offer_msg) = daemon.clipboard.offer_files(
+                &out_files,
+                &daemon.identity.device_id,
+                &daemon.identity.device_name,
+            ) else {
+                return json!({ "ok": false, "message": "fex endpoint not ready" }).to_string();
+            };
+            let _ = daemon.to_phone.send((crate::clipboard::SERVICE_FILE_EX, offer_msg));
+            json!({
+                "ok": true,
+                "message": format!("Sending {} file{} to phone…", out_files.len(), if out_files.len() == 1 { "" } else { "s" })
+            }).to_string()
+        }
+        // {"cmd":"hotspot_start"} / {"cmd":"hotspot_stop"}: Instant Hotspot control from macOS UI.
+        "hotspot_start" => {
+            if !daemon.is_connected() {
+                return json!({ "ok": false, "message": "no phone connected" }).to_string();
+            }
+            let ssid = crate::hotspot::start_from_pc(daemon);
+            json!({ "ok": true, "message": format!("Starting hotspot {ssid}…"), "ssid": ssid }).to_string()
+        }
+        "hotspot_stop" => {
+            crate::hotspot::stop_from_pc(daemon);
+            json!({ "ok": true, "message": "Stopping hotspot…" }).to_string()
+        }
         other => json!({ "ok": false, "message": format!("unknown command {other:?}") }).to_string(),
     }
 }

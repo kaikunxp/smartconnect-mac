@@ -19,7 +19,7 @@ Pair your Motorola phone directly with the stock Motorola Smart Connect Android 
   <img src="docs/screenshots/overview.png" width="860" alt="Smart Connect for macOS Overview dashboard with live phone telemetry, device preview, quick actions, and live link status">
 </p>
 
-> **Fork Notice:** This repository is a **macOS fork** of [`Lalitmukesh69/smartconnect-Linux`](https://github.com/Lalitmukesh69/smartconnect-Linux). It preserves the upstream Rust protocol daemon (`smartconnectd`) and protocol helpers for 100% compatibility with the stock Motorola Android app, while replacing all Linux-specific subsystems (GTK4, BlueZ, Avahi, Wayland/X11, FUSE3, PipeWire/v4l2) with native macOS frameworks (**SwiftUI + AppKit**, **CoreBluetooth**, **Bonjour**, **CoreGraphics**, **Apple VideoToolbox**, **`UNUserNotificationCenter`**, and macOS's built-in **NFSv3** client).
+> **Fork Notice:** This repository is a **macOS fork** of [`Lalitmukesh69/smartconnect-Linux`](https://github.com/Lalitmukesh69/smartconnect-Linux). Across **76 source/build files (24,649 lines)**, **61.1% (15,049 lines)** is unchanged upstream Rust protocol core from `smartconnect-Linux`, while **38.9% (9,600 lines)** is new or modified for macOS (**30.1% / 7,426 lines** brand-new SwiftUI, AppKit, Objective-C, and macOS crate code; **8.8% / 2,174 lines** macOS adaptations to shared Rust crates) — replacing all Linux-specific subsystems (GTK4, BlueZ, Avahi, Wayland/X11, FUSE3, PipeWire/v4l2) with native macOS frameworks (**SwiftUI + AppKit**, **CoreBluetooth**, **Bonjour**, **CoreGraphics / `CGVirtualDisplay`**, **Apple VideoToolbox**, **`UNUserNotificationCenter`**, and macOS's built-in **NFSv3** client).
 
 ---
 
@@ -27,8 +27,8 @@ Pair your Motorola phone directly with the stock Motorola Smart Connect Android 
 
 ### Native macOS Dashboard & Persistent Menu Bar
 - **Native SwiftUI + AppKit interface** with macOS Liquid Glass styling, realistic phone frame preview with cached phone wallpaper, proportional color-coded battery indicator, visual Wi-Fi & cellular signal meters, clickable connection details popover, `⌘K` Command Palette (searches commands, tabs, and all phone apps), and `⌘1`–`⌘8` tab shortcuts.
-- **Persistent macOS Menu Bar icon**: Closing the main window keeps Smart Connect running cleanly in the menu bar with live connection/battery/signal status, quick section jumps, and one-click actions.
-- **Auto-connect on launch & Start at Login**: Automatically wakes and reconnects to your paired phone over mDNS or CoreBluetooth LE (`0x5246`) and supports launching automatically at macOS login.
+- **Control Center-style macOS Menu Bar popover**: Closing the main window keeps Smart Connect running cleanly in the menu bar with live battery/signal telemetry, 2×2 quick-action tiles, one-click Second Display / Webcam / Hotspot / Messages buttons, and live notification previews.
+- **Persistence, Focus/DND sync & GitHub auto-updater**: Automatically wakes and reconnects after sleep or Wi-Fi changes, syncs macOS Focus/Do Not Disturb to your phone, supports Start Quietly in Menu Bar & Hide Dock Icon When Closed, and checks GitHub Releases for one-click in-app updates.
 
 ### Individual Android App Streaming, Screen Mirroring & Ready For Desktop
 <p align="center">
@@ -41,7 +41,7 @@ Pair your Motorola phone directly with the stock Motorola Smart Connect Android 
 
 - **Full-screen mirroring, Ready For Desktop, and individual app windows** over low-latency WebRTC H.264 decoded with **Apple VideoToolbox** (`vtdec_hw`).
 - **Streamed App Scaling**: Choose between **Compact** (`2×`, 180 DPI), **Retina** (`2×`, 240 DPI — 1:1 physical Retina pixels), **Balanced** (`1.5×`, 200 DPI), and **Standard** (`1×`, 160 DPI) in Settings, with aspect-fit pointer mapping and live window resize reflow.
-- **Dynamic Dock icon & clean process lifecycle**: Streamed apps display the actual Android app's icon in the macOS Dock while open, and the streaming process terminates completely when you close the window (no lingering duplicate app in the Dock or Force Quit).
+- **Native macOS titlebar controls, dynamic Dock icon & clean lifecycle**: Streamed app windows feature native macOS titlebar buttons (**Back**, **Home**, **Recents**, **Always on Top**), per-app window size/position memory, dynamic Android app Dock icons, multi-session side-by-side app streaming, and immediate process exit when the last window closes.
 - **Ready For Desktop** automatically opens fullscreen on launch.
 - **Messages & RCS support**: Includes a built-in SMS/MMS viewer plus a **Stream Android Messages for RCS** toggle in Settings that launches Google Messages directly for full RCS support.
 
@@ -50,6 +50,7 @@ Pair your Motorola phone directly with the stock Motorola Smart Connect Android 
   <img src="docs/screenshots/mirror-control.png" width="860" alt="Mirror & Control tab with Screen Mirror, Ready For Desktop, and Cross Control edge selector">
 </p>
 
+- **Wireless Second Display (`smartconnect-display`)**: Use your Motorola phone as a wireless second Mac monitor over WebRTC H.264 with full touch, mouse, scroll, and keyboard control back to macOS — supporting both **Extend Mac Display** (creates a native HiDPI virtual monitor via `CGVirtualDisplay`) and **Mirror Mac**.
 - **Cross Control (Mouse & Keyboard Sharing)**: Powered by a native Swift `CGEventTap` helper (`smartconnect-crosscontrol`). Push your Mac cursor past your chosen screen edge (`Left`, `Right`, `Top`, `Bottom`) to control and type directly on your phone; push back or press `⌃⌥⎋` (`Ctrl+Option+Esc`) to return.
 
 ### Native macOS Notifications with Quick Reply & Action Buttons
@@ -66,12 +67,14 @@ Pair your Motorola phone directly with the stock Motorola Smart Connect Android 
   <img src="docs/screenshots/files.png" width="860" alt="Files tab for mounting phone storage natively in Finder via NFSv3 and sharing Mac folders to the phone">
 </p>
 
-- **Browse `/sdcard` in Finder at `~/Phone`**: Uses a local loopback TCP-to-mTLS NFSv3 proxy paired with macOS's built-in `/sbin/mount_nfs` — **no macFUSE, kernel extensions, or SIP changes required**.
+- **Browse `/sdcard` in Finder at `~/Phone` with Quick Access**: Uses a local loopback TCP-to-mTLS NFSv3 proxy paired with macOS's built-in `/sbin/mount_nfs` — **no macFUSE, kernel extensions, or SIP changes required** — with auto-mount on connect, clean unmount on quit/sleep/disconnect, and one-click **Camera**, **Screenshots**, **Downloads**, and **Documents** shortcuts.
+- **Share Hub (Drag-and-Drop Send to Phone)**: Drag and drop photos, PDFs, or files directly into Smart Connect to send them to your phone over LAN (`fex`).
 - **Share Mac folders to your phone**: Expose any local macOS folder so you can browse and download files from the Motorola Smart Connect app on your phone.
 
-### Phone as Webcam & Two-Way Clipboard Sync
+### Phone as Webcam, Instant Hotspot & Two-Way Clipboard Sync
 - **Phone as Webcam (`smartconnect-webcam`)**: Streams your phone's camera over WebRTC H.264 (`1280×720 @ 30 fps`) with Apple VideoToolbox decoding, live **Front/Back camera flip**, **Flashlight/Torch**, **Zoom (`1×`–`5×`)**, and **Quality** presets (`Low` 1.5 Mbps → `Max` 15 Mbps). Works without a paid Apple Developer certificate and can be routed into Zoom, Meet, or Teams via **OBS Virtual Camera**.
-- **Two-way Clipboard Sync**: Automatically syncs text and images between macOS (`pbcopy`/`pbpaste`) and your Motorola phone in the background.
+- **Instant Hotspot**: Trigger your phone's SoftAP hotspot and auto-join your Mac's Wi-Fi with one click from the Menu Bar Control Center.
+- **Zero-Subprocess Two-Way Text & Image Clipboard Sync**: Watches `NSPasteboard` natively (skipping concealed password-manager entries) to sync copied text and screenshots/images in both directions.
 
 ### Settings, Scaling & Live Diagnostics
 <p align="center">
