@@ -1,6 +1,8 @@
 import Foundation
 import AppKit
+import Combine
 import Darwin
+import Network
 import ServiceManagement
 
 /// Manages the bundled `smartconnectd` daemon, speaks JSON-RPC over its Unix control socket,
@@ -55,6 +57,22 @@ final class DaemonClient: ObservableObject {
             UserDefaults.standard.set(keepRunningInMenuBar, forKey: "keepRunningInMenuBar")
         }
     }
+    @Published var startInMenuBar: Bool = UserDefaults.standard.bool(forKey: "startInMenuBar") {
+        didSet {
+            UserDefaults.standard.set(startInMenuBar, forKey: "startInMenuBar")
+            if launchAtLogin {
+                setLaunchAtLogin(true)
+            }
+        }
+    }
+    @Published var hideDockWhenClosed: Bool = {
+        if UserDefaults.standard.object(forKey: "hideDockWhenClosed") == nil { return true }
+        return UserDefaults.standard.bool(forKey: "hideDockWhenClosed")
+    }() {
+        didSet {
+            UserDefaults.standard.set(hideDockWhenClosed, forKey: "hideDockWhenClosed")
+        }
+    }
     @Published var cachedWallpaperPath: String?
     @Published var launchAtLogin: Bool = false
     @Published var pairingSVGPath: String?
@@ -81,6 +99,7 @@ final class DaemonClient: ObservableObject {
     }
 
     let bluetooth = BluetoothManager()
+    let updater = UpdateManager()
     let runtimeDir: URL
     let socketPath: String
     let mirrorHostSocketPath: String
@@ -95,6 +114,15 @@ final class DaemonClient: ObservableObject {
     private var subscribeTask: Task<Void, Never>?
     private var watchTask: Task<Void, Never>?
     private var smsDebounceTask: Task<Void, Never>?
+    private var reconnectTask: Task<Void, Never>?
+    private var daemonRestartTask: Task<Void, Never>?
+    private var pathMonitor: NWPathMonitor?
+    private var lastPathSatisfied = false
+    private var wakeObservers: [NSObjectProtocol] = []
+    private var isShuttingDown = false
+    private var userManuallyDisconnected = false
+    private var daemonCrashCount = 0
+    private var updaterCancellable: AnyCancellable?
     private var markedReadSmsIds: Set<Int64> = []
     private var locallyReadThreadTimestamps: [String: Int64] = [:]
     private var hasAttemptedStartupConnect = false
@@ -118,6 +146,9 @@ final class DaemonClient: ObservableObject {
         let savedWP = appSupport.appendingPathComponent("last-wallpaper.img").path
         if fm.fileExists(atPath: savedWP) {
             self.cachedWallpaperPath = savedWP
+        }
+        self.updaterCancellable = self.updater.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
         }
     }
 
@@ -176,6 +207,9 @@ final class DaemonClient: ObservableObject {
             } catch {
                 // Fallback for ad-hoc signed / local builds: standard user LaunchAgent.
                 let appPath = Bundle.main.bundleURL.path
+                let extraArgs = startInMenuBar
+                    ? "\n                        <string>--args</string>\n                        <string>--background</string>"
+                    : ""
                 let plist = """
                 <?xml version="1.0" encoding="UTF-8"?>
                 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -187,7 +221,7 @@ final class DaemonClient: ObservableObject {
                     <array>
                         <string>/usr/bin/open</string>
                         <string>-a</string>
-                        <string>\(appPath)</string>
+                        <string>\(appPath)</string>\(extraArgs)
                     </array>
                     <key>RunAtLoad</key>
                     <true/>
@@ -239,11 +273,85 @@ final class DaemonClient: ObservableObject {
         launchDaemonIfNeeded()
         startSubscribeLoop()
         startWatchLoop()
+        startPersistenceMonitors()
+        updater.checkOnLaunchIfNeeded()
+    }
+
+    private func startPersistenceMonitors() {
+        // 1. Auto-reconnect when Mac wakes from sleep or display wakes.
+        let wsCenter = NSWorkspace.shared.notificationCenter
+        let didWake = wsCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.scheduleAutoReconnect(reason: "Mac woke from sleep", delaySeconds: 2.5)
+            }
+        }
+        let screensWake = wsCenter.addObserver(
+            forName: NSWorkspace.screensDidWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.scheduleAutoReconnect(reason: "Display woke", delaySeconds: 1.5)
+            }
+        }
+        wakeObservers = [didWake, screensWake]
+
+        // 2. Auto-reconnect when Wi-Fi / LAN becomes available or changes.
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            let satisfied = (path.status == .satisfied)
+            Task { @MainActor in
+                guard let self else { return }
+                let transitionedUp = satisfied && !self.lastPathSatisfied
+                self.lastPathSatisfied = satisfied
+                if transitionedUp {
+                    self.scheduleAutoReconnect(reason: "Network connected", delaySeconds: 2.0)
+                }
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "dev.smartconnect.netmonitor", qos: .utility))
+        self.pathMonitor = monitor
+    }
+
+    /// Schedules a gentle backoff auto-reconnect loop unless the user manually clicked Disconnect.
+    func scheduleAutoReconnect(reason: String, delaySeconds: Double = 2.0) {
+        guard !isShuttingDown, !userManuallyDisconnected, status.paired, !status.connected else { return }
+        reconnectTask?.cancel()
+        appendLog("Auto-reconnect scheduled (\(reason))")
+        reconnectTask = Task { [weak self] in
+            let delays: [Double] = [delaySeconds, 10.0, 20.0, 45.0, 60.0]
+            for (idx, wait) in delays.enumerated() {
+                try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                guard !Task.isCancelled, let self else { return }
+                if self.isShuttingDown || self.userManuallyDisconnected || !self.status.paired || self.status.connected {
+                    return
+                }
+                if !self.daemonRunning {
+                    self.launchDaemonIfNeeded()
+                    continue
+                }
+                self.appendLog("Auto-reconnect attempt \(idx + 1) (\(reason))…")
+                _ = await self.sendCommand("connect")
+            }
+        }
     }
 
     func shutdown() {
+        isShuttingDown = true
         subscribeTask?.cancel()
         watchTask?.cancel()
+        reconnectTask?.cancel()
+        daemonRestartTask?.cancel()
+        pathMonitor?.cancel()
+        pathMonitor = nil
+        for obs in wakeObservers {
+            NSWorkspace.shared.notificationCenter.removeObserver(obs)
+        }
+        wakeObservers.removeAll()
         if let p = mountProcess, p.isRunning {
             p.terminate()
             p.waitUntilExit()
@@ -336,6 +444,23 @@ final class DaemonClient: ObservableObject {
             }
         }
 
+        proc.terminationHandler = { [weak self] terminated in
+            Task { @MainActor in
+                guard let self, !self.isShuttingDown else { return }
+                self.daemonProcess = nil
+                self.daemonRunning = false
+                self.daemonCrashCount += 1
+                let backoff = min(Double(self.daemonCrashCount) * 1.5, 5.0)
+                self.appendLog("smartconnectd exited unexpectedly (code \(terminated.terminationStatus)); restarting in \(String(format: "%.1f", backoff))s…")
+                self.daemonRestartTask?.cancel()
+                self.daemonRestartTask = Task { [weak self] in
+                    try? await Task.sleep(nanoseconds: UInt64(backoff * 1_000_000_000))
+                    guard !Task.isCancelled, let self, !self.isShuttingDown else { return }
+                    self.launchDaemonIfNeeded()
+                }
+            }
+        }
+
         do {
             try proc.run()
             self.daemonProcess = proc
@@ -369,6 +494,8 @@ final class DaemonClient: ObservableObject {
     }
 
     func connectPhone() async {
+        userManuallyDisconnected = false
+        reconnectTask?.cancel()
         isBusy = true
         defer { isBusy = false }
         if let resp = await sendCommand("connect"), let msg = resp["message"] as? String {
@@ -377,6 +504,8 @@ final class DaemonClient: ObservableObject {
     }
 
     func disconnectPhone() async {
+        userManuallyDisconnected = true
+        reconnectTask?.cancel()
         isBusy = true
         defer { isBusy = false }
         if let resp = await sendCommand("disconnect"), let msg = resp["message"] as? String {
@@ -1035,8 +1164,13 @@ final class DaemonClient: ObservableObject {
                                 Task { await self?.connectPhone() }
                             }
                             if parsed.connected && !wasConnected {
+                                self?.daemonCrashCount = 0
+                                self?.userManuallyDisconnected = false
+                                self?.reconnectTask?.cancel()
                                 self?.showPairingSheet = false
                                 Task { await self?.requestAppList() }
+                            } else if !parsed.connected && wasConnected && parsed.paired {
+                                self?.scheduleAutoReconnect(reason: "Connection dropped", delaySeconds: 4.0)
                             }
                             if let wp = parsed.wallpaperPath, FileManager.default.fileExists(atPath: wp), let self {
                                 let dst = self.savedWallpaperURL
@@ -1111,6 +1245,8 @@ final class DaemonClient: ObservableObject {
                 pkg: payload["pkg"] as? String ?? "",
                 title: payload["title"] as? String ?? "",
                 body: payload["body"] as? String ?? "",
+                kind: payload["kind"] as? Int ?? 0,
+                isUpdate: payload["isUpdate"] as? Bool ?? false,
                 replyable: payload["replyable"] as? Bool ?? false,
                 actions: parsedActions,
                 iconPath: payload["iconPath"] as? String

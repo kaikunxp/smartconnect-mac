@@ -204,10 +204,12 @@ impl Notifier {
         let icon_path = self
             .save_image_cached(&format!("avatar-{safe_key}"), sender_avatar(n))
             .or_else(|| self.cached_app_icon_for(&pkg))
-            .or_else(|| self.save_image_cached(&format!("app-{pkg}"), d.get("app_icon")));
+            .or_else(|| self.save_image_cached(&format!("app-{pkg}"), d.get("apk_icon").or_else(|| d.get("app_icon"))));
         let image_path = self.save_image_cached(&format!("pic-{safe_key}"), d.get("picture"));
+        let is_update = n.get("event").and_then(Value::as_i64) == Some(1);
+        let kind = n.get("type").and_then(Value::as_i64).unwrap_or(0);
 
-        info!(%app, %title, replyable, "notifications: forwarding to macOS Notification Center");
+        info!(%app, %title, replyable, is_update, kind, "notifications: forwarding to macOS Notification Center");
         let _ = self.local_events.send((
             SERVICE_LOCAL_EVENTS,
             json!({
@@ -218,6 +220,8 @@ impl Notifier {
                 "pkg": pkg,
                 "title": title,
                 "body": body,
+                "kind": kind,
+                "isUpdate": is_update,
                 "replyable": replyable,
                 "actions": actions,
                 "iconPath": icon_path,

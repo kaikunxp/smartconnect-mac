@@ -869,6 +869,30 @@ struct OverviewTab: View {
                 .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
                 .liquidGlassCard(cornerRadius: 24)
 
+                if let release = client.updater.availableRelease {
+                    HStack(spacing: 12) {
+                        Image(systemName: "arrow.down.circle.fill")
+                            .font(.title3)
+                            .foregroundStyle(.blue)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Update Available: \(release.tagName)")
+                                .font(.callout.weight(.semibold))
+                            Text("A newer release of Smart Connect for macOS is ready on GitHub.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("View Update") {
+                            selectedTab = .settings
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    .liquidGlassCard(cornerRadius: 14)
+                }
+
                 if let msg = client.lastActionMessage {
                     HStack(spacing: 10) {
                         Image(systemName: "info.circle.fill")
@@ -1411,6 +1435,14 @@ struct NotificationsTab: View {
     private func notificationCard(_ notif: PhoneNotification) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
+                if let appIconURL = client.apps.first(where: { $0.pkg == notif.pkg })?.cachedIconURL,
+                   let nsImg = NSImage(contentsOf: appIconURL) {
+                    Image(nsImage: nsImg)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(width: 22, height: 22)
+                        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                }
                 Text(notif.app.isEmpty ? notif.pkg : notif.app)
                     .font(.caption.weight(.semibold))
                     .padding(.horizontal, 10)
@@ -2114,6 +2146,26 @@ struct SettingsTab: View {
                             }
                         }
                         .toggleStyle(.switch)
+                        Toggle(isOn: $client.startInMenuBar) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Start Quietly in Menu Bar")
+                                    .font(.subheadline.weight(.medium))
+                                Text("Launch directly into the macOS menu bar without opening the main window.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .toggleStyle(.switch)
+                        Toggle(isOn: $client.hideDockWhenClosed) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Hide Dock Icon When Window Is Closed")
+                                    .font(.subheadline.weight(.medium))
+                                Text("Keep notifications, clipboard sync, and auto-reconnect running in the menu bar without a Dock icon when closed.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .toggleStyle(.switch)
                         Divider().opacity(0.4)
                         Toggle(isOn: $client.streamAndroidMessages) {
                             VStack(alignment: .leading, spacing: 2) {
@@ -2210,6 +2262,8 @@ struct SettingsTab: View {
                         .frame(maxWidth: .infinity, alignment: .topLeading)
                         .liquidGlassCard(cornerRadius: 20)
 
+                        SoftwareUpdateCard(client: client, updater: client.updater)
+
                         VStack(alignment: .leading, spacing: 10) {
                             Text("Keyboard Shortcuts")
                                 .font(.system(size: 16, weight: .semibold, design: .rounded))
@@ -2226,7 +2280,7 @@ struct SettingsTab: View {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("About Smart Connect")
                                 .font(.system(size: 16, weight: .semibold, design: .rounded))
-                            Text("Native macOS port of smartconnect-Linux (v0.3.0).")
+                            Text("Native macOS port of smartconnect-Linux (v0.3.1).")
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
                             Text("Self-contained app bundle with native SwiftUI, CoreBluetooth, VideoToolbox H.264, and NFSv3 storage mount.")
@@ -2293,6 +2347,134 @@ struct SettingRow: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
         }
+    }
+}
+
+struct SoftwareUpdateCard: View {
+    @ObservedObject var client: DaemonClient
+    @ObservedObject var updater: UpdateManager
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Software Updates")
+                    .font(.system(size: 16, weight: .semibold, design: .rounded))
+                Spacer()
+                Text("v\(updater.currentVersion)")
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+            }
+
+            Toggle(isOn: $updater.autoCheckEnabled) {
+                Text("Automatically check on launch")
+                    .font(.caption)
+            }
+            .toggleStyle(.switch)
+            .controlSize(.small)
+
+            switch updater.state {
+            case .idle:
+                Button {
+                    Task { await updater.checkForUpdates() }
+                } label: {
+                    Label("Check for Updates", systemImage: "arrow.triangle.2.circlepath")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.regular)
+
+            case .checking:
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Checking GitHub releases…")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+            case .upToDate(let v):
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("You're up to date (v\(v))", systemImage: "checkmark.circle.fill")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.green)
+                    Button("Check Again") {
+                        Task { await updater.checkForUpdates() }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+
+            case .available(let release):
+                VStack(alignment: .leading, spacing: 10) {
+                    Label("New version: \(release.tagName)", systemImage: "sparkles")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.blue)
+                    if !release.body.isEmpty {
+                        Text(release.body)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(4)
+                    }
+                    HStack(spacing: 8) {
+                        Button {
+                            Task {
+                                await updater.downloadAndInstall(release: release) {
+                                    client.shutdown()
+                                }
+                            }
+                        } label: {
+                            Label("Install Update", systemImage: "arrow.down.circle.fill")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.regular)
+
+                        Button {
+                            NSWorkspace.shared.open(release.htmlURL)
+                        } label: {
+                            Image(systemName: "safari")
+                        }
+                        .buttonStyle(.bordered)
+                        .help("View release on GitHub")
+                    }
+                }
+
+            case .downloading(let progress):
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Downloading update…")
+                            .font(.caption.weight(.medium))
+                        Spacer()
+                        Text("\(Int(progress * 100))%")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    ProgressView(value: progress, total: 1.0)
+                        .progressViewStyle(.linear)
+                }
+
+            case .installing:
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Installing & relaunching…")
+                        .font(.caption.weight(.medium))
+                }
+
+            case .error(let msg):
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(msg)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                    Button("Retry Check") {
+                        Task { await updater.checkForUpdates() }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            }
+        }
+        .padding(22)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .liquidGlassCard(cornerRadius: 20)
     }
 }
 
@@ -2469,6 +2651,7 @@ struct MenuBarView: View {
         if let tab {
             client.selectedTab = tab
         }
+        NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         openWindow(id: "main")
     }
@@ -2532,6 +2715,11 @@ struct MenuBarView: View {
             Button("Pair New Phone…") {
                 showMainWindow()
                 Task { await client.requestPairingQR() }
+            }
+
+            Button(client.updater.availableRelease.map { "Update Available (\($0.tagName))…" } ?? "Check for Updates…") {
+                showMainWindow(tab: .settings)
+                Task { await client.updater.checkForUpdates() }
             }
 
             Divider()

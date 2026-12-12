@@ -17,6 +17,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
 
     private var isAuthorized = false
     private var registeredCategories: [String: UNNotificationCategory] = [:]
+    private var deliveredKeys: Set<String> = []
 
     private func makeReplyAction() -> UNTextInputNotificationAction {
         UNTextInputNotificationAction(
@@ -66,10 +67,10 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
-    private func categoryIdentifier(for event: LocalNotificationEvent) -> String {
+    private func categoryIdentifier(for event: LocalNotificationEvent) -> (id: String, newlyRegistered: Bool) {
         let phoneActions = Array(event.actions.prefix(3))
         if phoneActions.isEmpty {
-            return event.replyable ? Self.categoryReplyable : Self.categoryStandard
+            return (event.replyable ? Self.categoryReplyable : Self.categoryStandard, false)
         }
         let sig = "\(event.replyable ? "R" : "S"):" + phoneActions.map { "\($0.id)=\($0.title)" }.joined(separator: "|")
         var hash: UInt64 = 14695981039346656037
@@ -78,6 +79,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
             hash = hash &* 1099511628211
         }
         let catId = String(format: "SMARTCONNECT_DYN_%016llx", hash)
+        var newlyRegistered = false
         if registeredCategories[catId] == nil {
             var actions: [UNNotificationAction] = []
             if event.replyable {
@@ -98,6 +100,7 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
                 options: []
             )
             registeredCategories[catId] = cat
+            newlyRegistered = true
             // Cap dynamic category cache so it stays lean across long sessions.
             if registeredCategories.count > 48 {
                 for key in registeredCategories.keys where key != Self.categoryReplyable && key != Self.categoryStandard && key != catId {
@@ -107,29 +110,42 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
             }
             UNUserNotificationCenter.current().setNotificationCategories(Set(registeredCategories.values))
         }
-        return catId
+        return (catId, newlyRegistered)
     }
 
     func post(event: LocalNotificationEvent) {
         guard Bundle.main.bundleIdentifier != nil else { return }
+        let alreadyDelivered = deliveredKeys.contains(event.key)
+        let isSilentUpdate = event.isUpdate || alreadyDelivered
+        deliveredKeys.insert(event.key)
+
         let content = UNMutableNotificationContent()
         content.title = event.title.isEmpty ? event.app : event.title
         if !event.app.isEmpty && event.app != content.title {
             content.subtitle = event.app
         }
         content.body = event.body
-        content.sound = .default
-        content.categoryIdentifier = categoryIdentifier(for: event)
+        content.sound = isSilentUpdate ? nil : .default
+        if isSilentUpdate {
+            content.interruptionLevel = .passive
+        } else if event.kind == 6 {
+            // Incoming call: time-sensitive on initial ring, silent on subsequent timer updates.
+            content.interruptionLevel = .timeSensitive
+        }
+        let cat = categoryIdentifier(for: event)
+        content.categoryIdentifier = cat.id
         content.userInfo = [
             "key": event.key,
             "pkg": event.pkg,
-            "service": event.service
+            "service": event.service,
+            "silent": isSilentUpdate
         ]
 
         if let iconPath = event.iconPath, FileManager.default.fileExists(atPath: iconPath) {
             let srcURL = URL(fileURLWithPath: iconPath)
+            let ext = srcURL.pathExtension.isEmpty ? "png" : srcURL.pathExtension
             let tmpCopy = FileManager.default.temporaryDirectory
-                .appendingPathComponent("sc-notif-\(UUID().uuidString).\(srcURL.pathExtension.isEmpty ? "png" : srcURL.pathExtension)")
+                .appendingPathComponent("sc-notif-\(UUID().uuidString).\(ext)")
             if (try? FileManager.default.copyItem(at: srcURL, to: tmpCopy)) != nil,
                let attachment = try? UNNotificationAttachment(identifier: "icon", url: tmpCopy, options: nil) {
                 content.attachments = [attachment]
@@ -137,7 +153,15 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
         }
 
         let request = UNNotificationRequest(identifier: event.key, content: content, trigger: nil)
-        UNUserNotificationCenter.current().add(request)
+        let center = UNUserNotificationCenter.current()
+        if cat.newlyRegistered {
+            // Synchronize with UNUserNotificationCenter so dynamic action buttons appear on the very first banner.
+            center.getNotificationCategories { _ in
+                center.add(request)
+            }
+        } else {
+            center.add(request)
+        }
     }
 
     func postLocal(summary: String, body: String) {
@@ -151,17 +175,25 @@ final class NotificationManager: NSObject, UNUserNotificationCenterDelegate {
     }
 
     func remove(key: String) {
+        deliveredKeys.remove(key)
         guard Bundle.main.bundleIdentifier != nil else { return }
-        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [key])
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: [key])
+        center.removeDeliveredNotifications(withIdentifiers: [key])
     }
 
-    // Show banners even while Smart Connect is the frontmost app.
+    // Show banners even while Smart Connect is the frontmost app, but keep updates silent.
     func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification,
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
-        completionHandler([.banner, .sound, .list])
+        let isSilent = notification.request.content.userInfo["silent"] as? Bool ?? false
+        if isSilent {
+            completionHandler([.list])
+        } else {
+            completionHandler([.banner, .sound, .list])
+        }
     }
 
     func userNotificationCenter(

@@ -31,19 +31,23 @@ chmod +x "$MACOS/SmartConnectMac" "$MACOS/smartconnect-ble" "$MACOS/smartconnect
 echo "==> Bundling self-contained GStreamer frameworks & plugins (zero Homebrew at runtime)..."
 python3 "$ROOT/bundle-gstreamer.py" "$APP"
 
-# Generate valid AppIcon.icns from assets/AppIcon.png (PNG-backed ICNS chunks)
+# Generate complete AppIcon.icns from assets/AppIcon.png (all standard macOS PNG-backed ICNS chunks)
 if [[ -f "$ROOT/assets/AppIcon.png" ]]; then
   TMP_ICONS="$ROOT/dist/.icon-tmp"
   rm -rf "$TMP_ICONS"
   mkdir -p "$TMP_ICONS"
-  for sz in 128 256 512 1024; do
+  for sz in 16 32 64 128 256 512 1024; do
     sips -s format png -z $sz $sz "$ROOT/assets/AppIcon.png" --out "$TMP_ICONS/${sz}.png" >/dev/null
   done
   python3 - "$TMP_ICONS" "$RESOURCES/AppIcon.icns" <<'PY'
 import struct, sys, os
 src_dir, out_path = sys.argv[1], sys.argv[2]
 chunks = []
-for tag, sz in [(b'ic07', 128), (b'ic08', 256), (b'ic09', 512), (b'ic10', 1024)]:
+for tag, sz in [
+    (b'icp4', 16), (b'icp5', 32), (b'icp6', 64),
+    (b'ic07', 128), (b'ic08', 256), (b'ic09', 512), (b'ic10', 1024),
+    (b'ic11', 32), (b'ic12', 64), (b'ic13', 256), (b'ic14', 512),
+]:
     data = open(os.path.join(src_dir, f'{sz}.png'), 'rb').read()
     chunks.append(tag + struct.pack('>I', len(data) + 8) + data)
 body = b''.join(chunks)
@@ -75,9 +79,9 @@ cat > "$CONTENTS/Info.plist" <<'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.3.0</string>
+    <string>0.3.1</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>2</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>

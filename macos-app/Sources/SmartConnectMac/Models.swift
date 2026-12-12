@@ -105,6 +105,8 @@ struct LocalNotificationEvent {
     let pkg: String
     let title: String
     let body: String
+    let kind: Int
+    let isUpdate: Bool
     let replyable: Bool
     let actions: [(id: String, title: String)]
     let iconPath: String?
