@@ -223,6 +223,36 @@ def main():
         sys.exit(1)
     print("    Verified: 0 Homebrew library dependencies remain inside SmartConnect.app!")
 
+    # 6. Bottom-up ad-hoc code sign every dylib & helper (install_name_tool invalidates signatures,
+    # and `codesign --deep` skips nested dylibs in PlugIns/gstreamer-1.0 & Resources/gstreamer-1.0).
+    to_sign: list[Path] = []
+    for sub in ("Frameworks", "PlugIns", "Resources/gstreamer-1.0"):
+        d = contents / sub
+        if d.exists():
+            to_sign.extend(sorted(d.rglob("*.dylib")))
+    helpers_dir = contents / "Helpers"
+    if helpers_dir.exists():
+        to_sign.extend(sorted(p for p in helpers_dir.iterdir() if p.is_file()))
+    if macos_dir.exists():
+        to_sign.extend(sorted(p for p in macos_dir.iterdir() if p.is_file()))
+
+    for p in to_sign:
+        subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", str(p)], check=True, capture_output=True)
+    subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", str(app)], check=True, capture_output=True)
+
+    # 7. Audit: verify every single dylib & binary has a valid code signature.
+    bad_sigs = []
+    for p in to_sign + [app]:
+        res = subprocess.run(["/usr/bin/codesign", "--verify", "--strict", str(p)], capture_output=True, text=True)
+        if res.returncode != 0:
+            bad_sigs.append((str(p), res.stderr.strip()))
+    if bad_sigs:
+        print("ERROR: Invalid code signatures found:", file=sys.stderr)
+        for path_str, err in bad_sigs[:20]:
+            print(f"  {path_str}: {err}", file=sys.stderr)
+        sys.exit(1)
+    print(f"    Verified: {len(to_sign)} bundled binaries/dylibs + app bundle have valid code signatures!")
+
 
 if __name__ == "__main__":
     main()

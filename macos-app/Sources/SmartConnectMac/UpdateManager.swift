@@ -38,7 +38,7 @@ final class UpdateManager: ObservableObject {
     }
 
     var currentVersion: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.4.0"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.4.1"
     }
 
     var availableRelease: GitHubReleaseInfo? {

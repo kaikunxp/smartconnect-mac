@@ -80,7 +80,7 @@ cat > "$CONTENTS/Info.plist" <<'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>0.4.0</string>
+    <string>0.4.1</string>
     <key>CFBundleVersion</key>
     <string>2</string>
     <key>LSMinimumSystemVersion</key>
@@ -99,14 +99,21 @@ cat > "$CONTENTS/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
-echo "==> Ad-hoc code signing $APP..."
-find "$CONTENTS/Frameworks" "$CONTENTS/Resources/gstreamer-1.0" -name '*.dylib' -print0 | xargs -0 -n1 codesign --force --sign -
-if [[ -f "$CONTENTS/Helpers/gst-plugin-scanner" ]]; then
-  codesign --force --sign - "$CONTENTS/Helpers/gst-plugin-scanner"
+echo "==> Ad-hoc code signing $APP (bottom-up)..."
+for dir in "$CONTENTS/Frameworks" "$CONTENTS/PlugIns" "$CONTENTS/Resources/gstreamer-1.0"; do
+  if [[ -d "$dir" ]]; then
+    find "$dir" -name '*.dylib' -print0 | xargs -0 -n1 /usr/bin/codesign --force --sign -
+  fi
+done
+if [[ -d "$CONTENTS/Helpers" ]]; then
+  for helper in "$CONTENTS/Helpers"/*; do
+    [[ -f "$helper" ]] && /usr/bin/codesign --force --sign - "$helper"
+  done
 fi
 for bin in "$MACOS"/*; do
-  codesign --force --sign - "$bin"
+  /usr/bin/codesign --force --sign - "$bin"
 done
-codesign --force --sign - "$APP"
+/usr/bin/codesign --force --sign - "$APP"
+/usr/bin/codesign --verify --deep --strict "$APP"
 
 echo "==> Built: $APP"
