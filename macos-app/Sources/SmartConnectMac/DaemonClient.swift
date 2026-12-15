@@ -26,6 +26,7 @@ final class DaemonClient: ObservableObject {
     @Published var phoneMounting = false
     @Published var sendingFiles = false
     @Published var hotspotActive = false
+    @Published var pendingStreamApproval: String? = nil
     @Published var sharedFolderPath: String?
     @Published var sharingActive = false
     @Published var crossControlActive = false
@@ -141,6 +142,7 @@ final class DaemonClient: ObservableObject {
     private var clipboardTask: Task<Void, Never>?
     private var focusDNDTask: Task<Void, Never>?
     private var autoMountTask: Task<Void, Never>?
+    private var streamApprovalTask: Task<Void, Never>?
     private var lastDNDState: Bool?
     private var lastPasteboardChangeCount: Int = NSPasteboard.general.changeCount
     private var smsDebounceTask: Task<Void, Never>?
@@ -976,6 +978,43 @@ final class DaemonClient: ObservableObject {
         }.value
     }
 
+    private func beginWaitingForStreamApproval(label: String, targetPkg: String) {
+        streamApprovalTask?.cancel()
+        pendingStreamApproval = label
+        streamApprovalTask = Task { [weak self] in
+            // Poll the mirror host's session list every 400ms (up to 25s) and auto-dismiss
+            // the prompt as soon as the phone accepts and the stream session appears.
+            for _ in 0..<62 {
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                guard !Task.isCancelled, let self else { return }
+                guard self.status.connected else {
+                    self.pendingStreamApproval = nil
+                    return
+                }
+                if let resp = await self.sendMirrorHostJSON(["cmd": "sessions"]),
+                   let sessions = resp["sessions"] as? [[String: Any]] {
+                    let matched = sessions.contains { ($0["pkg"] as? String) == targetPkg }
+                    if matched {
+                        self.pendingStreamApproval = nil
+                        return
+                    }
+                } else {
+                    // Mirror host exited or rejected
+                    self.pendingStreamApproval = nil
+                    return
+                }
+            }
+            if !Task.isCancelled {
+                self?.pendingStreamApproval = nil
+            }
+        }
+    }
+
+    func dismissStreamApproval() {
+        streamApprovalTask?.cancel()
+        pendingStreamApproval = nil
+    }
+
     func startMirror(desktop: Bool = false) {
         Task {
             guard await ensureMirrorHostReady() else { return }
@@ -986,6 +1025,12 @@ final class DaemonClient: ObservableObject {
                 lastActionMessage = ok
                     ? (msg == "requested" ? (desktop ? "Launching Ready For Desktop…" : "Launching phone screen mirror…") : (msg ?? "Stream ready"))
                     : (msg ?? "Could not start stream")
+                if ok && msg == "requested" {
+                    beginWaitingForStreamApproval(
+                        label: desktop ? "Ready For Desktop" : "Phone Screen Mirror",
+                        targetPkg: cmd
+                    )
+                }
             } else {
                 lastActionMessage = "Failed to communicate with stream host"
             }
@@ -1037,6 +1082,9 @@ final class DaemonClient: ObservableObject {
                 lastActionMessage = ok
                     ? (msg == "requested" ? "Streaming \(app.name)…" : "\(app.name): \(msg ?? "focused")")
                     : "Failed to stream \(app.name): \(msg ?? "unknown error")"
+                if ok && msg == "requested" {
+                    beginWaitingForStreamApproval(label: app.name, targetPkg: app.pkg)
+                }
             } else {
                 lastActionMessage = "Failed to reach stream host for \(app.name)"
             }
@@ -1194,7 +1242,7 @@ final class DaemonClient: ObservableObject {
         }
         let proc = Process()
         proc.executableURL = bin
-        proc.arguments = [extend ? "--extend" : "--mirror", "--fps", "60", "--bitrate", "8000"]
+        proc.arguments = [extend ? "--extend" : "--mirror", "--native", "--fps", "60", "--bitrate", "12000"]
         proc.environment = bundledEnvironment()
         attachProcessLogs(proc, prefix: "display")
         proc.terminationHandler = { [weak self] _ in

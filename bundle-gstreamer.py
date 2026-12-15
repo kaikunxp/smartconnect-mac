@@ -238,11 +238,14 @@ def main():
 
     for p in to_sign:
         subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", str(p)], check=True, capture_output=True)
-    subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", str(app)], check=True, capture_output=True)
+    verify_targets = list(to_sign)
+    if (contents / "Info.plist").exists():
+        subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", str(app)], check=True, capture_output=True)
+        verify_targets.append(app)
 
     # 7. Audit: verify every single dylib & binary has a valid code signature.
     bad_sigs = []
-    for p in to_sign + [app]:
+    for p in verify_targets:
         res = subprocess.run(["/usr/bin/codesign", "--verify", "--strict", str(p)], capture_output=True, text=True)
         if res.returncode != 0:
             bad_sigs.append((str(p), res.stderr.strip()))

@@ -30,7 +30,10 @@ int macos_create_virtual_display(uint32_t width, uint32_t height, uint32_t fps) 
     [desc setValue:@"Smart Connect Phone" forKey:@"name"];
     [desc setValue:@(w) forKey:@"maxPixelsWide"];
     [desc setValue:@(h) forKey:@"maxPixelsHigh"];
-    NSValue *sizeVal = [NSValue valueWithSize:NSMakeSize(150.0, 95.0)];
+    // Match physical aspect ratio to the phone's panel (~180mm wide foldable/tablet display).
+    double mmW = 180.0;
+    double mmH = (w > 0) ? (mmW * (double)h / (double)w) : 112.5;
+    NSValue *sizeVal = [NSValue valueWithSize:NSMakeSize(mmW, mmH)];
     @try { [desc setValue:sizeVal forKey:@"sizeInMillimeters"]; } @catch (NSException *e) { (void)e; }
     @try { [desc setValue:@(0x1234) forKey:@"vendorID"]; } @catch (NSException *e) { (void)e; }
     @try { [desc setValue:@(0x5678) forKey:@"productID"]; } @catch (NSException *e) { (void)e; }
@@ -47,17 +50,18 @@ int macos_create_virtual_display(uint32_t width, uint32_t height, uint32_t fps) 
     }
 
     SEL modeInitSel = NSSelectorFromString(@"initWithWidth:height:refreshRate:");
-    id mode = ((id (*)(id, SEL, NSUInteger, NSUInteger, double))objc_msgSend)(
-        [modeCls alloc], modeInitSel, (NSUInteger)w, (NSUInteger)h, rate
-    );
     NSMutableArray *modes = [NSMutableArray array];
-    if (mode) [modes addObject:mode];
+    // List HiDPI 2x logical mode first (e.g. 1242x1116 @ 2x = 2484x2232 Retina), then full 1x native.
     if (w >= 1600 && h >= 900) {
         id hidpiMode = ((id (*)(id, SEL, NSUInteger, NSUInteger, double))objc_msgSend)(
             [modeCls alloc], modeInitSel, (NSUInteger)(w / 2), (NSUInteger)(h / 2), rate
         );
         if (hidpiMode) [modes addObject:hidpiMode];
     }
+    id nativeMode = ((id (*)(id, SEL, NSUInteger, NSUInteger, double))objc_msgSend)(
+        [modeCls alloc], modeInitSel, (NSUInteger)w, (NSUInteger)h, rate
+    );
+    if (nativeMode) [modes addObject:nativeMode];
 
     id settings = [[settingsCls alloc] init];
     [settings setValue:@(1) forKey:@"hiDPI"];

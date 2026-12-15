@@ -189,6 +189,49 @@ struct MainDashboardView: View {
         .sheet(isPresented: $showCommandPalette) {
             CommandPaletteView(client: client, selectedTab: $client.selectedTab, isPresented: $showCommandPalette)
         }
+        .overlay(alignment: .top) {
+            if let target = client.pendingStreamApproval {
+                HStack(spacing: 14) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(Color.accentColor.opacity(0.16))
+                            .frame(width: 42, height: 42)
+                        Image(systemName: "iphone.radiowaves.left.and.right")
+                            .font(.system(size: 19, weight: .semibold))
+                            .foregroundStyle(Color.accentColor)
+                    }
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 8) {
+                            Text("Allow on \(client.status.displayName)")
+                                .font(.headline)
+                            ProgressView()
+                                .controlSize(.small)
+                        }
+                        Text("Tap \"Allow\" or \"Start now\" on your phone to start streaming \(target).")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Spacer(minLength: 12)
+
+                    Button("Dismiss") {
+                        client.dismissStreamApproval()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 14)
+                .frame(maxWidth: 640)
+                .liquidGlassCard(cornerRadius: 18)
+                .shadow(color: .black.opacity(0.22), radius: 18, y: 8)
+                .padding(.top, 16)
+                .padding(.horizontal, 24)
+                .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .animation(.spring(response: 0.32, dampingFraction: 0.82), value: client.pendingStreamApproval)
     }
 }
 
@@ -2499,7 +2542,7 @@ struct SettingsTab: View {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("About Smart Connect")
                                 .font(.system(size: 16, weight: .semibold, design: .rounded))
-                            Text("Native macOS port of smartconnect-Linux (v0.4.1).")
+                            Text("Native macOS port of smartconnect-Linux (v0.4.2).")
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
                             Text("Self-contained app bundle with native SwiftUI, CoreBluetooth, VideoToolbox H.264, and NFSv3 storage mount.")
@@ -2983,30 +3026,32 @@ struct MenuBarView: View {
                 }
             }
 
-            // Secondary quick strip: Second Display, Webcam, Messages
-            HStack(spacing: 8) {
+            // Secondary 2x2 quick buttons: Second Display, Webcam, Hotspot, Messages
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
                 Button {
                     client.toggleSecondDisplay()
                 } label: {
                     Label(client.secondDisplayActive ? "Stop Display" : "2nd Display", systemImage: "display")
                         .font(.caption.weight(.medium))
+                        .lineLimit(1)
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
                 .tint(client.secondDisplayActive ? .teal : .secondary)
-                .controlSize(.small)
+                .controlSize(.regular)
                 .disabled(!client.status.connected && !client.secondDisplayActive)
 
                 Button {
                     client.toggleWebcam()
                 } label: {
-                    Label(client.webcamActive ? "Stop Cam" : "Webcam", systemImage: "video")
+                    Label(client.webcamActive ? "Stop Webcam" : "Webcam", systemImage: "video")
                         .font(.caption.weight(.medium))
+                        .lineLimit(1)
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
                 .tint(client.webcamActive ? .pink : .secondary)
-                .controlSize(.small)
+                .controlSize(.regular)
                 .disabled(!client.status.connected && !client.webcamActive)
 
                 Button {
@@ -3014,11 +3059,12 @@ struct MenuBarView: View {
                 } label: {
                     Label(client.hotspotActive ? "Stop Hotspot" : "Hotspot", systemImage: "personalhotspot")
                         .font(.caption.weight(.medium))
+                        .lineLimit(1)
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
                 .tint(client.hotspotActive ? .green : .secondary)
-                .controlSize(.small)
+                .controlSize(.regular)
                 .disabled(!client.status.connected && !client.hotspotActive)
 
                 Button {
@@ -3030,10 +3076,11 @@ struct MenuBarView: View {
                 } label: {
                     Label("Messages", systemImage: "message")
                         .font(.caption.weight(.medium))
+                        .lineLimit(1)
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.bordered)
-                .controlSize(.small)
+                .controlSize(.regular)
                 .disabled(!client.status.connected)
             }
 

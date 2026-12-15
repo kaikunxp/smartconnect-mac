@@ -19,7 +19,7 @@ Pair your Motorola phone directly with the stock Motorola Smart Connect Android 
   <img src="docs/screenshots/overview.png" width="860" alt="Smart Connect for macOS Overview dashboard with live phone telemetry, device preview, quick actions, and live link status">
 </p>
 
-> **Fork Notice:** This repository is a **macOS fork** of [`Lalitmukesh69/smartconnect-Linux`](https://github.com/Lalitmukesh69/smartconnect-Linux). Across **76 source/build files (24,649 lines)**, **61.1% (15,049 lines)** is unchanged upstream Rust protocol core from `smartconnect-Linux`, while **38.9% (9,600 lines)** is new or modified for macOS (**30.1% / 7,426 lines** brand-new SwiftUI, AppKit, Objective-C, and macOS crate code; **8.8% / 2,174 lines** macOS adaptations to shared Rust crates) — replacing all Linux-specific subsystems (GTK4, BlueZ, Avahi, Wayland/X11, FUSE3, PipeWire/v4l2) with native macOS frameworks (**SwiftUI + AppKit**, **CoreBluetooth**, **Bonjour**, **CoreGraphics / `CGVirtualDisplay`**, **Apple VideoToolbox**, **`UNUserNotificationCenter`**, and macOS's built-in **NFSv3** client).
+> **Fork Notice:** This repository is a **macOS fork** of [`Lalitmukesh69/smartconnect-Linux`](https://github.com/Lalitmukesh69/smartconnect-Linux). Across **76 source/build files (25,221 lines)**, **59.7% (15,049 lines)** is unchanged upstream Rust protocol core from `smartconnect-Linux`, while **40.3% (10,172 lines)** is new or modified for macOS (**30.4% / 7,670 lines** brand-new SwiftUI, AppKit, Objective-C, and macOS crate code; **9.9% / 2,502 lines** macOS adaptations to shared Rust crates) — replacing all Linux-specific subsystems (GTK4, BlueZ, Avahi, Wayland/X11, FUSE3, PipeWire/v4l2) with native macOS frameworks (**SwiftUI + AppKit**, **CoreBluetooth**, **Bonjour**, **CoreGraphics / `CGVirtualDisplay`**, **Apple VideoToolbox**, **`UNUserNotificationCenter`**, and macOS's built-in **NFSv3** client).
 
 ---
 
@@ -41,7 +41,7 @@ Pair your Motorola phone directly with the stock Motorola Smart Connect Android 
 
 - **Full-screen mirroring, Ready For Desktop, and individual app windows** over low-latency WebRTC H.264 decoded with **Apple VideoToolbox** (`vtdec_hw`).
 - **Streamed App Scaling**: Choose between **Compact** (`2×`, 180 DPI), **Retina** (`2×`, 240 DPI — 1:1 physical Retina pixels), **Balanced** (`1.5×`, 200 DPI), and **Standard** (`1×`, 160 DPI) in Settings, with aspect-fit pointer mapping and live window resize reflow.
-- **Native macOS titlebar controls, dynamic Dock icon & clean lifecycle**: Streamed app windows feature native macOS titlebar buttons (**Back**, **Home**, **Recents**, **Always on Top**), per-app window size/position memory, dynamic Android app Dock icons, multi-session side-by-side app streaming, and immediate process exit when the last window closes.
+- **Native macOS titlebar controls, dynamic Dock icon & clean lifecycle**: Streamed app windows feature native macOS titlebar buttons (**Back**, **Home**, **Recents**, **Always on Top**), per-app window size/position memory, dynamic Android app Dock icons, a floating **"Allow on Phone"** prompt that auto-dismisses when streaming begins, multi-session side-by-side app streaming, and immediate process exit when the last window closes.
 - **Ready For Desktop** automatically opens fullscreen on launch.
 - **Messages & RCS support**: Includes a built-in SMS/MMS viewer plus a **Stream Android Messages for RCS** toggle in Settings that launches Google Messages directly for full RCS support.
 
@@ -50,7 +50,7 @@ Pair your Motorola phone directly with the stock Motorola Smart Connect Android 
   <img src="docs/screenshots/mirror-control.png" width="860" alt="Mirror & Control tab with Screen Mirror, Ready For Desktop, and Cross Control edge selector">
 </p>
 
-- **Wireless Second Display (`smartconnect-display`)**: Use your Motorola phone as a wireless second Mac monitor over WebRTC H.264 with full touch, mouse, scroll, and keyboard control back to macOS — supporting both **Extend Mac Display** (creates a native HiDPI virtual monitor via `CGVirtualDisplay`) and **Mirror Mac**.
+- **Wireless Second Display (`smartconnect-display`)**: Use your Motorola phone as a wireless second Mac monitor at its **native panel resolution** (e.g. `2484 × 2232` on Motorola Razr Fold 2026) over WebRTC H.264 with full touch, mouse, scroll, and keyboard control back to macOS — supporting both **Extend Mac Display** (creates a native HiDPI virtual monitor via `CGVirtualDisplay`) and **Mirror Mac**.
 - **Cross Control (Mouse & Keyboard Sharing)**: Powered by a native Swift `CGEventTap` helper (`smartconnect-crosscontrol`). Push your Mac cursor past your chosen screen edge (`Left`, `Right`, `Top`, `Bottom`) to control and type directly on your phone; push back or press `⌃⌥⎋` (`Ctrl+Option+Esc`) to return.
 
 ### Native macOS Notifications with Quick Reply & Action Buttons
@@ -87,34 +87,37 @@ Pair your Motorola phone directly with the stock Motorola Smart Connect Android 
 
 | Subsystem | Upstream (`smartconnect-Linux`) | This Fork (`smartconnect-mac`) |
 |---|---|---|
-| **Desktop UI** | GTK4 / libadwaita (`smartconnect-gui`) | Native **SwiftUI + AppKit** macOS app (`SmartConnectMac`) with Liquid Glass styling, persistent `MenuBarExtra`, and `⌘K` palette |
+| **Desktop UI** | GTK4 / libadwaita (`smartconnect-gui`) | Native **SwiftUI + AppKit** macOS app (`SmartConnectMac`) with Liquid Glass styling, Control Center `MenuBarExtra` popover, `⌘K` palette, and in-app GitHub updater |
 | **mDNS Discovery** | Avahi (`avahi-publish` / `avahi-browse`) | macOS built-in **Bonjour** (`dns-sd -R`, `dns-sd -B`, `dns-sd -L`) |
 | **Bluetooth LE Wake** | BlueZ (`bluer` over D-Bus) | Native Swift **CoreBluetooth + CryptoKit** helper (`smartconnect-ble`) + `IOBluetoothHostController` |
-| **Screen & App Streaming** | GStreamer `vah264dec` / XWayland | Apple **VideoToolbox** (`vtdec_hw`) + Cocoa `glimagesink`, `gst_macos_main_simple`, Retina/Balanced/Compact scaling, dynamic Android app Dock icons, fullscreen Ready For Desktop |
+| **Screen & App Streaming** | GStreamer `vah264dec` / XWayland | Apple **VideoToolbox** (`vtdec_hw`) + Cocoa `glimagesink`, native titlebar Back/Home/Recents/Pin buttons, Retina/Balanced/Compact scaling, dynamic Android app Dock icons, fullscreen Ready For Desktop |
+| **Wireless Second Display** | PipeWire / virtual monitor (`vkms` / Mutter) | Native **`CGVirtualDisplay`** HiDPI virtual monitor + `avfvideosrc` + `x264enc` (`constrained-baseline`) + raw SCTP touch/mouse/keyboard injection (`smartconnect-display`) |
 | **Cross Control** | Wayland layer-shell / GNOME InputCapture portal | Native Swift **CoreGraphics `CGEventTap`** helper (`smartconnect-crosscontrol`) |
-| **Phone Storage Mount** | `fuse3` (`smartconnect-files`) | Local loopback TCP-to-mTLS proxy + macOS built-in **`/sbin/mount_nfs`** (zero macFUSE / kexts) |
-| **Notifications** | FreeDesktop `zbus` D-Bus notifications | Native **`UNUserNotificationCenter`** with dynamic `UNNotificationCategory` actions + invisible headless action runner |
-| **Clipboard & Lock** | `wl-clipboard` / `x11rb` / `logind` | Native macOS `pbcopy`/`pbpaste`/`osascript`, `pmset displaysleepnow`, `ioreg` lock state |
+| **Phone Storage & Share Hub** | `fuse3` (`smartconnect-files`) | Local loopback TCP-to-mTLS proxy + macOS built-in **`/sbin/mount_nfs`** (zero macFUSE / kexts), Quick Access shortcuts, and drag-and-drop **Share Hub** (`fex`) |
+| **Notifications** | FreeDesktop `zbus` D-Bus notifications | Native **`UNUserNotificationCenter`** with Android app icons, silent call-timer updates, dynamic `UNNotificationCategory` actions, and invisible headless action runner |
+| **Clipboard, Hotspot & Focus** | `wl-clipboard` / `nmcli` / `logind` | Zero-subprocess **`NSPasteboard`** two-way text & image sync, `networksetup` Instant Hotspot, Focus/DND sync, and `pmset displaysleepnow` |
 | **Phone Webcam** | PipeWire camera node / `v4l2loopback` | Apple VideoToolbox native preview window (capturable via **OBS Virtual Camera** with no paid signing cert) |
-| **Packaging** | System packages / Flatpak / AppImage | Self-contained **`SmartConnect.app`** bundling all 76 GStreamer/GLib frameworks & 29 plugins rewritten to `@rpath` (**0 Homebrew dependencies at runtime**) |
+| **Packaging** | System packages / Flatpak / AppImage | Self-contained **`SmartConnect.app`** bundling all 76 GStreamer/GLib frameworks & 29 plugins rewritten to `@rpath`, bottom-up code-signed across all 115 binaries/dylibs (**0 Homebrew dependencies at runtime**) |
 
 ---
 
 ## Feature Status & Compatibility
 
-Key: ✅ verified on real hardware (Apple Silicon Mac + Motorola Razr Fold 2026) · 🟡 built & bundled, awaiting further device verification · ⏳ planned.
+Key: ✅ verified on real hardware (Apple Silicon Mac + Motorola Razr Fold 2026) · 🟡 built & bundled, awaiting further device verification.
 
 | Area | Capabilities | Status | Notes |
 |---|---|---|---|
-| **Pairing & Reconnect** | QR code pairing, auto-connect on launch, CoreBluetooth LE wake | ✅ | No root, ADB, or phone mods required |
-| **Screen & App Streaming** | Full-screen mirror, Ready For Desktop (fullscreen), individual app windows, cached icons, dynamic Dock icons | ✅ | VideoToolbox H.264, Retina/Balanced/Compact scaling, aspect-fit cursor mapping, live window resize |
-| **Notifications & Quick Actions** | Native macOS banners, inline Quick Reply, Mark as read / Archive, Mute App, Ongoing/Progress section | ✅ | Background actions run headlessly with zero Dock icon |
-| **Files & Storage** | Mount `/sdcard` at `~/Phone` in Finder, share Mac folder to phone | ✅ | Native macOS NFSv3 over mutual TLS (no macFUSE) |
-| **Clipboard Sync** | Two-way text & image clipboard sync | ✅ | Native macOS pasteboard integration |
+| **Pairing & Reconnect** | QR code pairing, auto-connect on launch, wake/Wi-Fi auto-reconnect, CoreBluetooth LE wake | ✅ | No root, ADB, or phone mods required |
+| **Screen & App Streaming** | Full-screen mirror, Ready For Desktop (fullscreen), multi-session app windows, titlebar Back/Home/Recents/Pin, cached icons, dynamic Dock icons | ✅ | VideoToolbox H.264, Retina/Balanced/Compact/Standard scaling, aspect-fit cursor mapping, live resize reflow, "Allow on Phone" prompt |
+| **Wireless Second Display** | Extend Mac desktop (virtual HiDPI monitor) & Mirror Mac at native phone resolution (`2484 × 2232`) with touch/mouse/keyboard input | ✅ | `CGVirtualDisplay` + `avfvideosrc` + `x264enc` + raw SCTP input tap; requires macOS Screen Recording permission |
+| **Notifications & Quick Actions** | Native macOS banners with Android app icons, silent call updates, inline Quick Reply, Mark as read / Archive, Mute App, Ongoing/Progress section | ✅ | Background actions run headlessly with zero Dock icon |
+| **Files, Quick Access & Share Hub** | Auto-mount `/sdcard` at `~/Phone` in Finder, clean unmount on quit/sleep/disconnect, Quick Access folders, drag-and-drop Share Hub send, share Mac folder to phone | ✅ | Native macOS NFSv3 over mutual TLS (no macFUSE) + `fex` Share Hub |
+| **Clipboard Sync** | Zero-subprocess two-way text & image (`NSPasteboard`) clipboard sync | ✅ | Skips concealed password-manager entries |
 | **Messages (SMS & RCS)** | Built-in SMS/MMS viewer + optional Google Messages RCS streaming | ✅ | Toggleable in Settings |
+| **Instant Hotspot & Focus Sync** | 1-click Menu Bar Hotspot toggle (`networksetup`) & macOS Focus/DND sync to phone | ✅ | Built into Control Center Menu Bar & Settings |
+| **In-App Updates** | GitHub Releases auto-check, download progress, DMG install & relaunch | ✅ | Never recommends downgrades |
 | **Cross Control** | Edge-triggered Mac mouse & keyboard sharing onto phone | 🟡 | Native `CGEventTap` (`smartconnect-crosscontrol`); requires macOS Accessibility permission |
 | **Phone Webcam** | WebRTC H.264 camera preview, flip camera, torch, zoom, quality | 🟡 | Preview window + OBS Virtual Camera workflow (no paid Apple Developer cert needed) |
-| **Wireless Second Display** | Extend/duplicate Mac desktop onto phone | ⏳ | Planned (using `avfvideosrc` + `vtenc_h264` + `CGVirtualDisplay`) |
 
 ---
 
@@ -137,7 +140,7 @@ cd smartconnect-mac
 ./build-app.sh
 ```
 
-`build-app.sh` compiles the Rust workspace (`smartconnectd`, `smartconnect-fex`, `smartconnect-files`, `smartconnect-mirror`, `smartconnect-webcam`), builds the SwiftUI app and native Swift helpers (`SmartConnectMac`, `smartconnect-ble`, `smartconnect-crosscontrol`), bundles all required GStreamer frameworks and plugins into `Contents/Frameworks/` and `Contents/Resources/gstreamer-1.0/` with `@rpath` rewriting, generates `AppIcon.icns`, and ad-hoc code-signs the bundle at:
+`build-app.sh` compiles the Rust workspace (`smartconnectd`, `smartconnect-fex`, `smartconnect-files`, `smartconnect-mirror`, `smartconnect-webcam`, `smartconnect-display`), builds the SwiftUI app and native Swift helpers (`SmartConnectMac`, `smartconnect-ble`, `smartconnect-crosscontrol`), bundles all required GStreamer frameworks and plugins into `Contents/Frameworks/` and `Contents/Resources/gstreamer-1.0/` with `@rpath` rewriting, generates `AppIcon.icns`, and bottom-up ad-hoc code-signs and verifies all 115 binaries/dylibs at:
 
 ```text
 dist/SmartConnect.app
