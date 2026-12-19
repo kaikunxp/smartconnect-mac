@@ -616,6 +616,11 @@ impl Session {
 
     fn on_key(&self, d: i64, key: &str, down: bool) {
         let sc = scancode(key);
+        #[cfg(target_os = "macos")]
+        let mac_mods = unsafe { macos_modifier_flags() };
+        #[cfg(not(target_os = "macos"))]
+        let mac_mods = 0u32;
+
         let (ctrl, alt, shift) = {
             let mut st = self.st.lock().unwrap();
             if let Some(code) = sc.filter(|c| is_modifier(*c)) {
@@ -626,7 +631,11 @@ impl Session {
                 }
             }
             let h = |c: (i64, i64)| st.held_mods.contains(&c);
-            (h((0x1D, 0)) || h((0x1D, E0)), h((0x38, 0)) || h((0x38, E0)), h((0x2A, 0)) || h((0x36, 0)))
+            (
+                h((0x1D, 0)) || h((0x1D, E0)) || (mac_mods & 2) != 0,
+                h((0x38, 0)) || h((0x38, E0)) || (mac_mods & 4) != 0,
+                h((0x2A, 0)) || h((0x36, 0)) || (mac_mods & 1) != 0,
+            )
         };
         // Phone navigation bindings (the key itself is swallowed, press and release).
         let phone_key = match key {
@@ -643,7 +652,22 @@ impl Session {
             return;
         }
         if let Some((code, flags)) = sc {
-            self.d.input(3, json!({ "displayId": d, "flags": flags, "key": code, "down": down, "metaState": 0 }));
+            // On macOS, Cocoa delivers Shift/CapsLock via flagsChanged: so GstGLNSView never emits
+            // Shift_L keyDown/keyUp. Synthesize Shift_L (0x2A) around shifted keys and Shift+nav combos.
+            let already_sent_shift = {
+                let st = self.st.lock().unwrap();
+                st.held_mods.contains(&(0x2A, 0)) || st.held_mods.contains(&(0x36, 0))
+            };
+            let need_synth_shift = !already_sent_shift
+                && !is_modifier((code, flags))
+                && (keys::is_shifted_key(key) || (mac_mods & 1) != 0);
+            if need_synth_shift && down {
+                self.d.input(3, json!({ "displayId": d, "flags": 0, "key": 0x2A, "down": true, "metaState": 0 }));
+                self.d.input(3, json!({ "displayId": d, "flags": flags, "key": code, "down": true, "metaState": 0 }));
+                self.d.input(3, json!({ "displayId": d, "flags": 0, "key": 0x2A, "down": false, "metaState": 0 }));
+            } else {
+                self.d.input(3, json!({ "displayId": d, "flags": flags, "key": code, "down": down, "metaState": 0 }));
+            }
         } else if down {
             match key_text(key) {
                 Some(text) => self.d.input(7, json!({ "displayId": d, "text": text })),
@@ -781,6 +805,7 @@ unsafe extern "C" {
     fn macos_enter_fullscreen(win_id: u32);
     fn macos_fit_retina_window(win_id: u32, vid_w: u32, vid_h: u32, divisor: f64);
     fn macos_window_metrics(win_id: u32, out_w: *mut u32, out_h: *mut u32, out_scale: *mut f64) -> std::ffi::c_int;
+    fn macos_modifier_flags() -> u32;
 }
 
 #[cfg(target_os = "macos")]

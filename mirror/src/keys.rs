@@ -10,6 +10,28 @@ pub fn is_modifier(c: (i64, i64)) -> bool {
     matches!(c, (0x1D | 0x2A | 0x36 | 0x38, 0) | (0x1D | 0x38 | 0x5B | 0x5C, E0))
 }
 
+/// True when `key` is an uppercase letter or shifted US-layout symbol (so Android needs Shift held).
+pub fn is_shifted_key(key: &str) -> bool {
+    if let [c] = key.as_bytes() {
+        if c.is_ascii_uppercase() {
+            return true;
+        }
+        return matches!(
+            c,
+            b'!' | b'@' | b'#' | b'$' | b'%' | b'^' | b'&' | b'*' | b'(' | b')'
+                | b'_' | b'+' | b'{' | b'}' | b'|' | b':' | b'"' | b'<' | b'>' | b'?' | b'~'
+        );
+    }
+    matches!(
+        key,
+        "exclam" | "at" | "numbersign" | "dollar" | "percent" | "asciicircum"
+            | "ampersand" | "asterisk" | "parenleft" | "parenright"
+            | "underscore" | "plus" | "braceleft" | "braceright"
+            | "colon" | "quotedbl" | "asciitilde" | "bar"
+            | "less" | "greater" | "question" | "ISO_Left_Tab"
+    )
+}
+
 /// X keysym name → PC/AT set-1 scancode and flags (0x100 = E0-extended), US layout.
 /// Shifted keysyms ("exclam", "A") map to their base key: Shift is sent as its own key.
 pub fn scancode(key: &str) -> Option<(i64, i64)> {
@@ -26,39 +48,39 @@ pub fn scancode(key: &str) -> Option<(i64, i64)> {
     }
     let (code, flags) = match key {
         "Escape" => (0x01, 0),
-        "exclam" => (0x02, 0),
-        "at" => (0x03, 0),
-        "numbersign" => (0x04, 0),
-        "dollar" => (0x05, 0),
-        "percent" => (0x06, 0),
-        "asciicircum" => (0x07, 0),
-        "ampersand" => (0x08, 0),
-        "asterisk" => (0x09, 0),
-        "parenleft" => (0x0A, 0),
-        "parenright" => (0x0B, 0),
-        "minus" | "underscore" => (0x0C, 0),
-        "equal" | "plus" => (0x0D, 0),
+        "exclam" | "!" => (0x02, 0),
+        "at" | "@" => (0x03, 0),
+        "numbersign" | "#" => (0x04, 0),
+        "dollar" | "$" => (0x05, 0),
+        "percent" | "%" => (0x06, 0),
+        "asciicircum" | "^" => (0x07, 0),
+        "ampersand" | "&" => (0x08, 0),
+        "asterisk" | "*" => (0x09, 0),
+        "parenleft" | "(" => (0x0A, 0),
+        "parenright" | ")" => (0x0B, 0),
+        "minus" | "underscore" | "-" | "_" => (0x0C, 0),
+        "equal" | "plus" | "=" | "+" => (0x0D, 0),
         "BackSpace" => (0x0E, 0),
         "Tab" | "ISO_Left_Tab" => (0x0F, 0),
-        "bracketleft" | "braceleft" => (0x1A, 0),
-        "bracketright" | "braceright" => (0x1B, 0),
+        "bracketleft" | "braceleft" | "[" | "{" => (0x1A, 0),
+        "bracketright" | "braceright" | "]" | "}" => (0x1B, 0),
         "Return" => (0x1C, 0),
         "Control_L" => (0x1D, 0),
-        "semicolon" | "colon" => (0x27, 0),
-        "apostrophe" | "quotedbl" => (0x28, 0),
-        "grave" | "asciitilde" => (0x29, 0),
+        "semicolon" | "colon" | ";" | ":" => (0x27, 0),
+        "apostrophe" | "quotedbl" | "'" | "\"" => (0x28, 0),
+        "grave" | "asciitilde" | "`" | "~" => (0x29, 0),
         "Shift_L" => (0x2A, 0),
-        "backslash" | "bar" => (0x2B, 0),
-        "comma" | "less" => (0x33, 0),
-        "period" | "greater" => (0x34, 0),
-        "slash" | "question" => (0x35, 0),
+        "backslash" | "bar" | "\\" | "|" => (0x2B, 0),
+        "comma" | "less" | "," | "<" => (0x33, 0),
+        "period" | "greater" | "." | ">" => (0x34, 0),
+        "slash" | "question" | "/" | "?" => (0x35, 0),
         "Shift_R" => (0x36, 0),
         "KP_Multiply" => (0x37, 0),
         "Alt_L" | "Meta_L" | "Option_L" => (0x38, 0),
         "Alt_R" | "Meta_R" | "Option_R" => (0x38, E0),
         "Command" | "Command_L" => (0x5B, E0),
         "Command_R" => (0x5C, E0),
-        "space" => (0x39, 0),
+        "space" | " " => (0x39, 0),
         "Caps_Lock" => (0x3A, 0),
         "F1" => (0x3B, 0),
         "F2" => (0x3C, 0),

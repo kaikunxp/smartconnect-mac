@@ -38,7 +38,7 @@ final class UpdateManager: ObservableObject {
     }
 
     var currentVersion: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.4.2"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.4.3"
     }
 
     var availableRelease: GitHubReleaseInfo? {
@@ -194,18 +194,24 @@ final class UpdateManager: ObservableObject {
                 : "/Applications/SmartConnect.app"
             let pid = ProcessInfo.processInfo.processIdentifier
 
+            let bundleID = Bundle.main.bundleIdentifier ?? "dev.smartconnect.mac"
+
             // Detached updater shell script waits for this app to quit, replaces the .app,
-            // strips quarantine, detaches the DMG, and relaunches SmartConnect.app.
+            // strips quarantine, clears stale ad-hoc TCC permissions (ScreenCapture & Accessibility)
+            // so macOS System Settings cleanly accepts the new signature, detaches the DMG, and relaunches.
             let script = """
             PID=\(pid)
             SRC=\(shellQuote(srcApp.path))
             DST=\(shellQuote(targetApp))
             MNT=\(shellQuote(mountPoint.path))
             DMG=\(shellQuote(tmpDMG.path))
+            BID=\(shellQuote(bundleID))
             while kill -0 "$PID" 2>/dev/null; do sleep 0.2; done
             rm -rf "$DST"
             ditto "$SRC" "$DST"
             xattr -dr com.apple.quarantine "$DST" 2>/dev/null || true
+            /usr/bin/tccutil reset ScreenCapture "$BID" >/dev/null 2>&1 || true
+            /usr/bin/tccutil reset Accessibility "$BID" >/dev/null 2>&1 || true
             hdiutil detach "$MNT" -force >/dev/null 2>&1 || true
             rm -rf "$MNT" "$DMG"
             open -a "$DST"

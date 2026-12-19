@@ -1,4 +1,5 @@
 #import <AppKit/AppKit.h>
+#import <objc/runtime.h>
 #import <os/lock.h>
 #import <stdint.h>
 
@@ -222,6 +223,40 @@ void macos_set_dock_visible(int visible) {
     }
 }
 
+// Suppresses the macOS NSBeep() ("plonk") alert sound on every keypress inside GstGLNSWindow:
+// GstGLNSView handles keyDown: (forwarding it into GStreamer's GstNavigation pipeline for Android)
+// and then bubbles the event up to GstGLNSWindow, whose default NSWindow/NSResponder handler beeps.
+static void silence_window_key_beep_once(Class winClass) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        if (!winClass) return;
+
+        SEL keyDownSel = @selector(keyDown:);
+        Method keyDownM = class_getInstanceMethod(winClass, keyDownSel);
+        const char *keyDownTypes = keyDownM ? method_getTypeEncoding(keyDownM) : "v@:@";
+        IMP swallowKeyDown = imp_implementationWithBlock(^(id selfObj, NSEvent *event) {
+            (void)selfObj;
+            (void)event;
+            // Intentionally do nothing: GstGLNSView already delivered the key to GStreamer.
+        });
+        class_replaceMethod(winClass, keyDownSel, swallowKeyDown, keyDownTypes);
+
+        SEL noRespSel = @selector(noResponderFor:);
+        IMP origNoResp = class_getMethodImplementation(winClass, noRespSel);
+        Method noRespM = class_getInstanceMethod(winClass, noRespSel);
+        const char *noRespTypes = noRespM ? method_getTypeEncoding(noRespM) : "v@::";
+        IMP silentNoResp = imp_implementationWithBlock(^(id selfObj, SEL eventSelector) {
+            if (eventSelector == @selector(keyDown:)) {
+                return;
+            }
+            if (origNoResp) {
+                ((void (*)(id, SEL, SEL))origNoResp)(selfObj, noRespSel, eventSelector);
+            }
+        });
+        class_replaceMethod(winClass, noRespSel, silentNoResp, noRespTypes);
+    });
+}
+
 uint32_t macos_claim_window(const char *title, const uint32_t *claimed_ids, size_t claimed_count) {
     __block uint32_t found = 0;
     NSString *nsTitle = title ? [NSString stringWithUTF8String:title] : @"Smart Connect";
@@ -239,6 +274,7 @@ uint32_t macos_claim_window(const char *title, const uint32_t *claimed_ids, size
             if (!w.isVisible) continue;
             uint32_t num = (uint32_t)w.windowNumber;
             if ([claimedSet containsObject:@(num)]) continue;
+            silence_window_key_beep_once(w.class);
             w.title = nsTitle;
             if ([NSApp activationPolicy] != NSApplicationActivationPolicyRegular) {
                 [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
@@ -481,4 +517,17 @@ double macos_main_backing_scale(void) {
         }
     }
     return gCachedMainScale;
+}
+
+// Thread-safe live macOS modifier bitmask (bit 0 = Shift, bit 1 = Ctrl, bit 2 = Alt/Option, bit 3 = CapsLock).
+// Needed because Cocoa delivers modifier keys via flagsChanged: rather than keyDown:/keyUp:,
+// so GstGLNSView never emits Shift_L/Control_L/Alt_L navigation events.
+uint32_t macos_modifier_flags(void) {
+    CGEventFlags f = CGEventSourceFlagsState(kCGEventSourceStateHIDSystemState);
+    uint32_t mask = 0;
+    if (f & kCGEventFlagMaskShift) mask |= 1u;
+    if (f & kCGEventFlagMaskControl) mask |= 2u;
+    if (f & kCGEventFlagMaskAlternate) mask |= 4u;
+    if (f & kCGEventFlagMaskAlphaShift) mask |= 8u;
+    return mask;
 }

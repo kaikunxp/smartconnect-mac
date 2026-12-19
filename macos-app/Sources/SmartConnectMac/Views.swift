@@ -2542,7 +2542,7 @@ struct SettingsTab: View {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("About Smart Connect")
                                 .font(.system(size: 16, weight: .semibold, design: .rounded))
-                            Text("Native macOS port of smartconnect-Linux (v0.4.2).")
+                            Text("Native macOS port of smartconnect-Linux (v0.4.3).")
                                 .font(.callout)
                                 .foregroundStyle(.secondary)
                             Text("Self-contained app bundle with native SwiftUI, CoreBluetooth, VideoToolbox H.264, and NFSv3 storage mount.")
